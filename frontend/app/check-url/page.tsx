@@ -1,9 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import axios from "axios";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { getAccessToken, getEmail } from "../lib/auth";
+import { useOrg } from "../context/OrgContext";
 import ProtectedRoute from "../components/ProtectedRoute";
 import { useRequireAuth } from "../lib/useRequireAuth";
 import ContentSection from "../layouts/ContentSection";
@@ -12,37 +11,38 @@ import LoggedInAsBar from "../components/LoggedInAsBar";
 
 export default function Home() {
   const router = useRouter();
-  const [url, setUrl] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [userEmail, setUserEmail] = useState("");
   const { loading: isLoading } = useRequireAuth();
+  const { user } = useOrg();
 
   const [data, setData] = useState({
     url: "",
-  })
-
-  useEffect(() => {
-    const email = getEmail();
-    if (email) setUserEmail(email);
-  }, []);
+  });
 
   const handleSubmit = async () => {
-    if (!data.url) { setError("URL is required"); return; }
+    if (!data.url) {
+      setError("URL is required");
+      return;
+    }
     try {
       setLoading(true);
       setError("");
-      const token = getAccessToken();
-      if (!token) throw new Error("Not authenticated");
-      const res = await axios.post(
-        "http://localhost:4000/api/url/audit",
-        { url: data.url },
-        { headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` } }
-      );
-      localStorage.setItem("auditResult", JSON.stringify(res.data));
-      window.location.href = "/check-url/result";
-    } catch (err: any) {
-      setError("Backend error. Check console.");
+      const res = await fetch("/api/url/audit", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: data.url }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody?.error?.message || errBody?.error || "Scan failed");
+      }
+      const result = await res.json();
+      sessionStorage.setItem("auditResult", JSON.stringify(result));
+      router.push("/check-url/result");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Backend error. Check console.");
     } finally {
       setLoading(false);
     }
@@ -80,7 +80,7 @@ export default function Home() {
         <div className="hidden md:block absolute pointer-events-none inset-y-0 left-0 w-100 bg-gradient-to-r from-black to-transparent" />
         <div className="hidden md:block absolute pointer-events-none inset-y-0 right-0 w-100 bg-gradient-to-l from-black to-transparent" />
       </div>
-      <LoggedInAsBar userEmail={userEmail} />
+      <LoggedInAsBar userEmail={user?.email ?? ""} />
     </ProtectedRoute>
 
   );

@@ -1,14 +1,35 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import {
-  getMyOrganizations,
-  createOrganization,
-  getQuestions,
-  createAssessment,
-  submitSubcategory,
-  getCategories,
-} from "../lib/api";
+import { ApiError, orgApi } from "../lib/apiClient";
+
+async function legacyAssessmentFetch(
+  endpoint: string,
+  method: "GET" | "POST" = "GET",
+  body?: unknown
+) {
+  const res = await fetch(`/api/assessment${endpoint}`, {
+    method,
+    credentials: "include",
+    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || data?.error || "Assessment request failed");
+  }
+  return data;
+}
+
+const getQuestions = (role: string) =>
+  legacyAssessmentFetch(
+    role === "IT" ? "/get-questions/it" : "/get-questions/non-it"
+  );
+const getCategories = () => legacyAssessmentFetch("/categories");
+const createAssessment = (payload: unknown) =>
+  legacyAssessmentFetch("/create", "POST", payload);
+const submitSubcategory = (payload: unknown) =>
+  legacyAssessmentFetch("/submit-subcategory", "POST", payload);
 
 import RoleStep from "./components/RoleStep";
 import OrganizationStep from "./components/OrganizationStep";
@@ -41,11 +62,11 @@ export default function AssessmentPage() {
   useEffect(() => {
     async function load() {
       try {
-        const res = await getMyOrganizations();
+        const res = await orgApi.list();
         setOrganizations(res?.organizations || []);
       } catch (err: any) {
-        if (err.message === "No active session" || err.message === "Session expired") {
-          window.location.href = "/auth";
+        if (err instanceof ApiError && err.status === 401) {
+          window.location.href = "/auth?next=%2Fassessment";
         } else {
           console.error("Failed to load organizations:", err);
         }
@@ -138,7 +159,7 @@ export default function AssessmentPage() {
       <OrganizationStep
         organizations={organizations}
         onSelect={handleOrganizationSelect}
-        createOrganization={createOrganization}
+        createOrganization={orgApi.create}
         period={period}
         setPeriod={setPeriod}
         orgMeta={orgMeta}
@@ -216,7 +237,7 @@ export default function AssessmentPage() {
       <div className="fade-in flex flex-col w-full max-w-7xl mx-auto px-8 md:px-20 py-16">
 
         <div className="bg-black/30 border border-white/10 rounded-2xl p-10 backdrop-blur-sm">
-          {StepComponent}
+          <p className="text-sm text-gray-400">Select a step to continue.</p>
         </div>
 
       </div>

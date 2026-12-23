@@ -2,40 +2,43 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { logout, getAccessToken } from "../../lib/auth";
+import { useOrg } from "../../context/OrgContext";
+import { authApi } from "../../lib/apiClient";
 import ResultUI from "./resultUi";
-import { decodeEmail } from "../../lib/resultUtilsweb";
-import { exportAuditPDF } from "@/app/lib/pdf";
 import ProtectedRoute from "@/app/components/ProtectedRoute";
 
 export default function ResultPage() {
   const router = useRouter();
+  const { user, refreshSession } = useOrg();
   const [data, setData] = useState<any>(null);
-  const [email, setEmail] = useState("");
 
   useEffect(() => {
-    const stored = localStorage.getItem("auditResult");
+    const stored = sessionStorage.getItem("auditResult");
     if (stored) {
       setData(JSON.parse(stored));
     }
-
-    const token = getAccessToken();
-    setEmail(decodeEmail(token));
   }, []);
 
   if (!data) {
-    return <div style={{ padding: 40 }}>No audit data found.</div>;
+    return (
+      <ProtectedRoute>
+        <div className="min-h-screen flex items-center justify-center bg-[#020403] text-gray-400 p-10">
+          No audit data found.
+        </div>
+      </ProtectedRoute>
+    );
   }
 
   return (
     <ProtectedRoute>
       <ResultUI
         data={data}
-        email={email}
-        onBack={() => router.push("/urltest")}
-        onLogout={() => {
-          logout();
-          router.push("/auth");
+        email={user?.email ?? ""}
+        onBack={() => router.push("/check-url")}
+        onLogout={async () => {
+          await authApi.logout().catch(() => {});
+          await refreshSession();
+          router.replace("/auth");
         }}
       />
     </ProtectedRoute>

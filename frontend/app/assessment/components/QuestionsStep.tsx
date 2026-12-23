@@ -2,8 +2,21 @@
 
 import { useState } from "react";
 import { Container, Button } from "./UI";
-import { generateSummary } from "../../lib/api";
 import { exportAssessmentPDF } from "../../lib/pdf";
+
+async function generateSummary(payload: { assessment_id: string }) {
+  const res = await fetch("/api/assessment/generate-summary", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || data?.error || "Failed to generate summary");
+  }
+  return data;
+}
 
 export default function QuestionsStep({
   questions,

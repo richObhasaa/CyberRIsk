@@ -1,7 +1,37 @@
 "use client"
 
 import { useState, useRef } from "react"
-import { sendChatMessage, uploadChatFile } from "../lib/api"
+
+async function sendChatMessage(payload: { message: string }) {
+  const res = await fetch("/api/chatbot/chat", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error?.message || data?.error || "Chat request failed")
+  }
+  return data
+}
+
+async function uploadChatFile(file: File, message?: string) {
+  const formData = new FormData()
+  formData.append("file", file)
+  if (message) formData.append("message", message)
+
+  const res = await fetch("/api/chatbot/upload", {
+    method: "POST",
+    credentials: "include",
+    body: formData,
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error?.message || data?.error || "Upload failed")
+  }
+  return data
+}
 
 interface ChatMessage {
   role: "user" | "ai"
@@ -132,7 +162,7 @@ export default function ChatbotPage() {
 
       {/* Header */}
       <div className="flex flex-col">
-        <p className="text-4xl font-bold">CyberRisk AI Assistant</p>
+        <p className="text-4xl font-bold">Assetra AI Assistant</p>
         <p className="text-[#B19EEF] uppercase tracking-widest text-xs mt-1">
           NIST CSF & Security Analysis Engine
         </p>

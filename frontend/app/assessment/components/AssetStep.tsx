@@ -2,8 +2,21 @@
 
 import { useState } from "react";
 import { Container, Button } from "./UI";
-import { addAsset } from "../../lib/api";
 import { TextInput, SelectInput } from "@/app/components/formComponents";
+
+async function addAsset(payload: unknown) {
+  const res = await fetch("/api/assessment/add-asset", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || data?.error || "Failed to add asset");
+  }
+  return data;
+}
 
 export default function AssetStep({
   assessmentId,

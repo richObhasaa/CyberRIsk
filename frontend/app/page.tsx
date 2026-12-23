@@ -93,7 +93,7 @@ export default function Home() {
             <ContentSection
                 title="Ready to Secure Your Future?"
                 subtitle="Join the Elite"
-                content="CyberRisk provides the tools and intelligence needed to navigate the complex security landscape of today. Our platform is built by experts for experts, ensuring your organization stays one step ahead of tomorrow's threats."
+                content="Assetra provides the tools and intelligence needed to navigate the complex security landscape of today. Our platform is built by experts for experts, ensuring your organization stays one step ahead of tomorrow's threats."
             />
         </>
     );
