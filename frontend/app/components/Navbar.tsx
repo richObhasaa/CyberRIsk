@@ -26,7 +26,7 @@ export default function Navbar({ mode }: NavbarProps) {
 
     useEffect(() => {
         setAccessToken(getAccessToken());
-    }, [getAccessToken()]);
+    }, []);
 
     const isShort = scrolled || mode === "short" || mode === "dashboard";
 

@@ -84,7 +84,7 @@ export default function AssetStep({
           value={form.asset_type}
           onChange={(value) => setForm({ ...form, asset_type: value })}
           options={[
-            { label: "Select Asset Type", value: "" },
+            { label: "Select Asset Type", value: "Other Assets" },
             { label: "Application", value: "Application" },
             { label: "Server", value: "Server" },
             { label: "Database", value: "Database" },

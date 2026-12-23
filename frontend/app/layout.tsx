@@ -3,7 +3,6 @@ import { Inter } from "next/font/google";
 import "./globals.css";
 import NavbarWrapper from "./components/NavbarWrapper";
 import { NavbarProvider } from "@/app/context/NavbarContext";
-import { useRequireAuth } from "./lib/useRequireAuth";
 
 const inter = Inter({
   subsets: ["latin"],
