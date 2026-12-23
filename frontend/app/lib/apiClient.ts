@@ -231,6 +231,256 @@ export const authApi = {
     }),
 };
 
+export type AssetType =
+  | "web_app"
+  | "api"
+  | "server"
+  | "database"
+  | "network"
+  | "endpoint"
+  | "saas";
+
+export type AssetEnvironment = "prod" | "staging" | "dev";
+export type AssetStatus = "active" | "retired";
+export type CiaLevel = "low" | "medium" | "high";
+export type ScanProfile = "passive_only" | "passive_plus_ports";
+export type FindingSeverity = "low" | "medium" | "high" | "critical";
+
+export interface OrgDomain {
+  id: string;
+  organization_id?: string;
+  domain: string;
+  verification_token: string;
+  verified_at: string | null;
+  verified_by: string | null;
+  created_at: string;
+}
+
+export interface DiffableFinding {
+  findingType: string;
+  controlCode: string;
+  severity: FindingSeverity;
+  title: string;
+}
+
+export interface ScanDiffResult {
+  diffFromScanId: string | null;
+  scoreDelta: number;
+  newFindings: DiffableFinding[];
+  resolvedFindings: DiffableFinding[];
+  unchangedCount: number;
+}
+
+export interface AssetScanSummary {
+  id: string;
+  score: number;
+  scan_profile: ScanProfile;
+  scanned_at: string;
+  summary_counts_json: Partial<Record<FindingSeverity, number>> | null;
+  diff_json: ScanDiffResult | null;
+}
+
+export interface AssetScan {
+  id: string;
+  organization_id: string;
+  asset_id: string | null;
+  scan_profile: ScanProfile;
+  target_url: string;
+  resolved_ip: string | null;
+  score: number;
+  summary_counts_json: Partial<Record<FindingSeverity, number>> | null;
+  observations_json?: Record<string, unknown> | null;
+  diff_from_scan_id?: string | null;
+  diff_json?: ScanDiffResult | null;
+  triggered_by?: string;
+  scanned_at: string;
+}
+
+export interface ScanFinding {
+  id: string;
+  scan_id: string;
+  organization_id: string;
+  asset_id: string | null;
+  control_code: string;
+  finding_type: string;
+  severity: FindingSeverity;
+  title: string;
+  description: string;
+  remediation_hint: string;
+  evidence_detail_json?: Record<string, unknown> | null;
+  status: "open" | "resolved";
+}
+
+export interface OrgAsset {
+  id: string;
+  organization_id: string;
+  name: string;
+  asset_type: AssetType;
+  url: string | null;
+  hostname: string | null;
+  owner: string | null;
+  location: string | null;
+  environment: AssetEnvironment;
+  confidentiality: CiaLevel;
+  integrity: CiaLevel;
+  availability: CiaLevel;
+  cia_impact_score: number;
+  status: AssetStatus;
+  created_at: string;
+  updated_at: string;
+  domain_verified?: boolean;
+  latest_scan?: AssetScanSummary | null;
+}
+
+export interface CreateAssetPayload {
+  name: string;
+  asset_type: AssetType;
+  url?: string;
+  hostname?: string;
+  owner?: string;
+  location?: string;
+  environment?: AssetEnvironment;
+  confidentiality: CiaLevel;
+  integrity: CiaLevel;
+  availability: CiaLevel;
+}
+
+export interface UpdateAssetPayload {
+  name?: string;
+  asset_type?: AssetType;
+  url?: string | null;
+  hostname?: string | null;
+  owner?: string | null;
+  location?: string | null;
+  environment?: AssetEnvironment;
+  confidentiality?: CiaLevel;
+  integrity?: CiaLevel;
+  availability?: CiaLevel;
+}
+
+export interface AttachAssetPayload {
+  name: string;
+  asset_type?: AssetType;
+  owner?: string;
+  location?: string;
+  environment?: AssetEnvironment;
+  confidentiality: CiaLevel;
+  integrity: CiaLevel;
+  availability: CiaLevel;
+}
+
+export const domainApi = {
+  list: (orgId: string) =>
+    apiFetch<{ success: boolean; domains: OrgDomain[] }>(
+      `/orgs/${encodeURIComponent(orgId)}/domains`,
+      { method: "GET" }
+    ),
+
+  register: (orgId: string, payload: { domain: string }) =>
+    apiFetch<{ success: boolean; domain: OrgDomain }>(
+      `/orgs/${encodeURIComponent(orgId)}/domains`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  verify: (orgId: string, domainId: string) =>
+    apiFetch<{
+      success: boolean;
+      verified: boolean;
+      domain?: OrgDomain;
+      expectedRecord?: string;
+      message?: string;
+    }>(
+      `/orgs/${encodeURIComponent(orgId)}/domains/${encodeURIComponent(domainId)}/verify`,
+      { method: "POST" }
+    ),
+};
+
+export const assetApi = {
+  list: (orgId: string, status?: AssetStatus) => {
+    const query = status ? `?status=${encodeURIComponent(status)}` : "";
+    return apiFetch<{ success: boolean; assets: OrgAsset[] }>(
+      `/orgs/${encodeURIComponent(orgId)}/assets${query}`,
+      { method: "GET" }
+    );
+  },
+
+  create: (orgId: string, payload: CreateAssetPayload) =>
+    apiFetch<{ success: boolean; asset: OrgAsset }>(
+      `/orgs/${encodeURIComponent(orgId)}/assets`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  update: (orgId: string, assetId: string, payload: UpdateAssetPayload) =>
+    apiFetch<{ success: boolean; asset: OrgAsset }>(
+      `/orgs/${encodeURIComponent(orgId)}/assets/${encodeURIComponent(assetId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  retire: (orgId: string, assetId: string) =>
+    apiFetch<{ success: boolean; asset: OrgAsset }>(
+      `/orgs/${encodeURIComponent(orgId)}/assets/${encodeURIComponent(assetId)}/retire`,
+      { method: "POST" }
+    ),
+
+  listScans: (orgId: string, assetId: string) =>
+    apiFetch<{ success: boolean; scans: AssetScan[] }>(
+      `/orgs/${encodeURIComponent(orgId)}/assets/${encodeURIComponent(assetId)}/scans`,
+      { method: "GET" }
+    ),
+
+  runScan: (orgId: string, assetId: string) =>
+    apiFetch<{
+      success: boolean;
+      domainVerified: boolean;
+      scan: AssetScan;
+      findings: ScanFinding[];
+      diff: ScanDiffResult;
+    }>(
+      `/orgs/${encodeURIComponent(orgId)}/assets/${encodeURIComponent(assetId)}/scan`,
+      { method: "POST" }
+    ),
+};
+
+export const scannerApi = {
+  quickScan: (payload: { url: string; organization_id: string }) =>
+    apiFetch<{
+      success: boolean;
+      scan: AssetScan;
+      findings: ScanFinding[];
+    }>("/scanner/quick-scan", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getScan: (scanId: string) =>
+    apiFetch<{
+      success: boolean;
+      scan: AssetScan;
+      findings: ScanFinding[];
+    }>(`/scanner/scans/${encodeURIComponent(scanId)}`, {
+      method: "GET",
+    }),
+
+  attachAsset: (scanId: string, payload: AttachAssetPayload) =>
+    apiFetch<{
+      success: boolean;
+      asset: OrgAsset;
+      scan: AssetScan;
+    }>(`/scanner/scans/${encodeURIComponent(scanId)}/attach-asset`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+};
+
 export const orgApi = {
   list: () =>
     apiFetch<{ success: boolean; organizations: Organization[] }>("/orgs", {

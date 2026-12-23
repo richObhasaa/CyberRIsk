@@ -83,6 +83,14 @@ export default function Navbar({ mode }: NavbarProps) {
               Dashboard
             </Link>
           )}
+          {isAuthenticated && (
+            <Link
+              href="/assets"
+              className="text-sm font-medium text-gray-300 hover:text-white transition-colors"
+            >
+              Assets
+            </Link>
+          )}
           <Link
             href="/check-url"
             className="text-sm font-medium text-gray-300 hover:text-white transition-colors"

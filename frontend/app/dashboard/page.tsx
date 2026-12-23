@@ -46,13 +46,6 @@ const EMPLOYEE_RANGE_OPTIONS = [
 
 const UPCOMING_MODULES = [
   {
-    title: "Assets Inventory",
-    milestone: "M2",
-    description:
-      "Track critical systems, cloud infrastructure, owners, and CIA ratings per organization.",
-    icon: Server,
-  },
-  {
     title: "Risk Assessments",
     milestone: "M2",
     description:
@@ -292,7 +285,28 @@ function DashboardContent() {
                 <span className="text-xs text-gray-500">Available now</span>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <Link
+                  href="/assets"
+                  className="group rounded-2xl border border-[#B19EEF]/30 bg-[#B19EEF]/[0.06] hover:bg-[#B19EEF]/[0.11] p-6 transition-all flex flex-col justify-between gap-4"
+                >
+                  <div>
+                    <div className="w-10 h-10 rounded-xl bg-[#B19EEF]/20 text-[#d3c8fa] flex items-center justify-center mb-4">
+                      <Server className="w-5 h-5" />
+                    </div>
+                    <h3 className="text-base font-semibold text-white mb-1">
+                      Asset Registry
+                    </h3>
+                    <p className="text-xs text-gray-400 leading-relaxed">
+                      Inventory systems, set CIA criticality, verify domains, and
+                      run tracked posture scans.
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B19EEF] group-hover:translate-x-0.5 transition-transform">
+                    Open assets <ArrowRight className="w-3.5 h-3.5" />
+                  </span>
+                </Link>
+
                 {role === "org_admin" ? (
                   <Link
                     href="/org/members"
