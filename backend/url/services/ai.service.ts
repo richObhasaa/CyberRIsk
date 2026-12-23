@@ -2,6 +2,10 @@ import axios from "axios";
 import { ENV } from "../../src/config/env";
 
 export const generateAISummary = async (findings: any, score: number) => {
+    if (!ENV.DEEPSEEK_API_KEY) {
+        return "AI summary not available.";
+    }
+
     try {
         const prompt = `
         Below is the website security audit result:
@@ -23,7 +27,7 @@ export const generateAISummary = async (findings: any, score: number) => {
             },
             {
                 headers: {
-                    Authorization: `Bearer ${ENV.DEEPSEEK_KEY}`,
+                    Authorization: `Bearer ${ENV.DEEPSEEK_API_KEY}`,
                     "Content-Type": "application/json"
                 }
             }
