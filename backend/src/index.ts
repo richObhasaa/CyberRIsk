@@ -5,9 +5,12 @@ import helmet from "helmet";
 import { ENV } from "./config/env";
 import { errorHandler } from "./middleware/errorHandler";
 import { apiRateLimiter } from "./middleware/rateLimit";
+import assetRouter from "./modules/assets/asset.routes";
 import authRouter from "./modules/auth/auth.routes";
 import frameworkRouter from "./modules/frameworks/framework.routes";
+import domainRouter from "./modules/organizations/domain.routes";
 import { inviteRouter, orgRouter } from "./modules/organizations/org.routes";
+import scannerRouter from "./modules/scanner/scanner.routes";
 import healthRouter from "./routes/health";
 
 const malformedJsonHandler: ErrorRequestHandler = (err, _req, res, next) => {
@@ -46,6 +49,9 @@ export function createApp() {
   app.use("/api/v1/health", healthRouter);
   app.use("/api/v1/auth", authRouter);
   app.use("/api/v1/orgs", orgRouter);
+  app.use("/api/v1/orgs/:orgId/domains", domainRouter);
+  app.use("/api/v1/orgs/:orgId/assets", assetRouter);
+  app.use("/api/v1/scanner", scannerRouter);
   app.use("/api/v1/invites", inviteRouter);
   app.use("/api/v1/frameworks", frameworkRouter);
 
