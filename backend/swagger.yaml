@@ -1,1218 +1,2805 @@
 openapi: 3.0.3
 info:
-  title: CyberRisk API
+  title: Assetra API
+  version: 1.0.0
   description: |
-    API documentation for the CyberRisk platform — an AI-powered cyber risk
-    management system built with Express + Supabase.
+    REST API of Assetra, a multi-tenant cybersecurity audit platform built on NIST CSF 2.0.
+
+    Every path in this file is relative to the server URL (`/api/v1`). The file is checked
+    against the mounted Express routes by `backend/tests/m4/docs-parity.test.ts`.
 
     ## Authentication
-    Most endpoints require a **Bearer token** (Supabase JWT) in the
-    `Authorization` header. Obtain one via `/api/auth/login`.
-  version: 1.0.0
-  contact:
-    name: CyberRisk Team
+    Sign in with `POST /auth/login` (or `POST /auth/register` when e-mail confirmation is off).
+    The API answers with two `httpOnly` cookies and no token in the body:
+
+    | Cookie | Content | Lifetime |
+    |---|---|---|
+    | `assetra_access` | access token | 1 hour |
+    | `assetra_refresh` | refresh token | 7 days |
+
+    Both cookies are `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` when `NODE_ENV=production`.
+    Call `POST /auth/refresh` to renew them, `POST /auth/logout` to clear them. The access token is
+    also accepted as `Authorization: Bearer <token>` when the cookie is absent.
+
+    Routes that need no login: `GET /health`, `POST /auth/register`, `POST /auth/login`,
+    `POST /auth/refresh` (needs the refresh cookie instead) and `POST /auth/logout`.
+
+    ## Roles
+    Every user has exactly one role per organization: `org_admin`, `security_lead`, `contributor`
+    or `auditor`. Each operation lists the roles it accepts in `x-roles`. `any_member` means any
+    role of the organization in the path; `any_authenticated` means a signed-in user.
+    A signed-in user who is not a member of the organization gets `403 ORG_ACCESS_DENIED`;
+    a member with the wrong role gets `403 INSUFFICIENT_ROLE`.
+
+    ## Errors
+    Every error has the shape `{ success: false, code, message, details? }`. Malformed JSON gives
+    `400 INVALID_JSON`, an unknown route `404 NOT_FOUND`, and an unexpected failure
+    `500 INTERNAL_ERROR`. Validation failures give `422 VALIDATION_ERROR` with one entry per
+    problem in `details`. Limits answer `429 RATE_LIMITED` and are counted per identity, not per
+    network address (the web app reaches the API through a proxy that hides the address): the
+    general limit is 1000 requests per 15 minutes per signed-in session (3000 per address for
+    requests without a token); sign-in and register allow 10 per 15 minutes per email; refresh 30
+    per 15 minutes per refresh cookie; scans 10 per minute per organization.
 
 servers:
-  - url: http://localhost:4000/api
-    description: Local development server
+  - url: http://localhost:4000/api/v1
+    description: "Local development (the Next.js app proxies /api/* to it)"
 
 tags:
-  - name: Auth
-    description: Authentication (login, register, token refresh)
-  - name: Assessment
-    description: NIST CSF assessment lifecycle
-  - name: Organization
-    description: Organization management
-  - name: URL Audit
-    description: External URL security audit
   - name: Health
-    description: Server health & connectivity check
-  - name: Test
-    description: Development / debugging utilities
+  - name: Auth
+  - name: Organizations
+  - name: Domains
+  - name: Assets
+  - name: Scanner
+  - name: Evidence
+  - name: Frameworks
+  - name: Assessments
+  - name: Auditor
+  - name: POA&M
+  - name: Dashboard
 
-components:
-  securitySchemes:
-    BearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
-      description: Supabase access_token obtained from /api/auth/login
+security:
+  - CookieAuth: []
 
-  schemas:
-    # ── Reusable error ────────────────────────
-    Error:
-      type: object
-      properties:
-        error:
-          type: string
-          example: "Something went wrong"
-
-    # ── Auth ──────────────────────────────────
-    LoginRequest:
-      type: object
-      required: [email, password]
-      properties:
-        email:
-          type: string
-          format: email
-          example: user@example.com
-        password:
-          type: string
-          format: password
-          example: "securepassword123"
-
-    LoginResponse:
-      type: object
-      properties:
-        access_token:
-          type: string
-        refresh_token:
-          type: string
-        user:
-          type: object
-          properties:
-            id:
-              type: string
-              format: uuid
-            email:
-              type: string
-              format: email
-
-    RegisterRequest:
-      type: object
-      required: [email, password]
-      properties:
-        email:
-          type: string
-          format: email
-        password:
-          type: string
-          format: password
-
-    RefreshRequest:
-      type: object
-      required: [refresh_token]
-      properties:
-        refresh_token:
-          type: string
-
-    RefreshResponse:
-      type: object
-      properties:
-        access_token:
-          type: string
-        refresh_token:
-          type: string
-        user:
-          type: object
-
-    # ── Organization ──────────────────────────
-    Organization:
-      type: object
-      properties:
-        id:
-          type: string
-          format: uuid
-        name:
-          type: string
-          example: "Acme Corp"
-
-    CreateOrganizationRequest:
-      type: object
-      required: [name]
-      properties:
-        name:
-          type: string
-          example: "Acme Corp"
-
-    CreateOrganizationResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        organization:
-          $ref: "#/components/schemas/Organization"
-
-    MyOrganizationsResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        organizations:
-          type: array
-          items:
-            type: object
-            properties:
-              role:
-                type: string
-                example: admin
-              organizations:
-                $ref: "#/components/schemas/Organization"
-
-    # ── Assessment ────────────────────────────
-    Assessment:
-      type: object
-      properties:
-        id:
-          type: string
-          format: uuid
-        organization_id:
-          type: string
-          format: uuid
-        mode:
-          type: string
-          example: self
-        status:
-          type: string
-          enum: [draft, submitted, approved, revision_required, finalized]
-        maturity_average:
-          type: number
-          nullable: true
-        residual_score:
-          type: number
-          nullable: true
-        executive_summary:
-          type: string
-          nullable: true
-        auditor_notes:
-          type: string
-          nullable: true
-        auditor_summary:
-          type: string
-          nullable: true
-        created_at:
-          type: string
-          format: date-time
-
-    CreateAssessmentRequest:
-      type: object
-      required: [organization_id, assessment_type]
-      properties:
-        organization_id:
-          type: string
-          format: uuid
-        assessment_type:
-          type: string
-          example: self
-
-    CreateAssessmentResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        assessment:
-          $ref: "#/components/schemas/Assessment"
-
-    Question:
-      type: object
-      properties:
-        id:
-          type: string
-          format: uuid
-        subcategory_id:
-          type: string
-        mode:
-          type: string
-        question_text:
-          type: string
-        weight:
-          type: number
-
-    SubmitAllRequest:
-      type: object
-      required: [assessment_id, answers]
-      properties:
-        assessment_id:
-          type: string
-          format: uuid
-        answers:
-          type: array
-          items:
-            type: object
-            properties:
-              subcategory_id:
-                type: string
-              answers:
-                type: array
-                items:
-                  type: object
-                  properties:
-                    question_id:
-                      type: string
-                      format: uuid
-                    score:
-                      type: number
-              inherent_likelihood:
-                type: number
-              inherent_impact:
-                type: number
-
-    SubmitSubcategoryRequest:
-      type: object
-      required: [assessment_id, subcategory_id, answers]
-      properties:
-        assessment_id:
-          type: string
-          format: uuid
-        subcategory_id:
-          type: string
-        answers:
-          type: array
-          items:
-            type: object
-            properties:
-              question_id:
-                type: string
-                format: uuid
-              score:
-                type: number
-        inherent_likelihood:
-          type: number
-        inherent_impact:
-          type: number
-
-    SubmitSubcategoryResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        maturity:
-          type: number
-        inherent:
-          type: number
-        residual:
-          type: number
-
-    AuditorReviewRequest:
-      type: object
-      required: [assessment_id, decision]
-      properties:
-        assessment_id:
-          type: string
-          format: uuid
-        decision:
-          type: string
-          enum: [approved, revision_required]
-        notes:
-          type: string
-
-    ApproveFinalizeRequest:
-      type: object
-      required: [assessment_id]
-      properties:
-        assessment_id:
-          type: string
-          format: uuid
-        approval_note:
-          type: string
-
-    ApproveFinalizeResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        overallRiskTier:
-          type: string
-          enum: [LOW, MEDIUM, HIGH, CRITICAL]
-
-    AuditorSummaryRequest:
-      type: object
-      required: [assessment_id, auditor_summary]
-      properties:
-        assessment_id:
-          type: string
-          format: uuid
-        auditor_summary:
-          type: string
-
-    GenerateSummaryRequest:
-      type: object
-      required: [assessment_id]
-      properties:
-        assessment_id:
-          type: string
-          format: uuid
-
-    GenerateSummaryResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        maturity:
-          type: number
-        residual:
-          type: number
-        riskTier:
-          type: string
-          enum: [LOW, MEDIUM, HIGH, CRITICAL]
-        summary:
-          type: string
-
-    ReportResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        data:
-          type: object
-          properties:
-            assessment:
-              $ref: "#/components/schemas/Assessment"
-            executive_summary:
-              type: string
-              nullable: true
-            functions:
-              type: array
-              items:
-                type: object
-
-    # ── URL Audit ─────────────────────────────
-    UrlAuditRequest:
-      type: object
-      required: [url]
-      properties:
-        url:
-          type: string
-          format: uri
-          example: "https://example.com"
-
-    UrlAuditResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        url:
-          type: string
-        overallScore:
-          type: number
-        scorePercentage:
-          type: string
-          example: "82%"
-        totalDeductions:
-          type: number
-        scoreBreakdown:
-          type: object
-        scoreExplanation:
-          type: object
-        nistBreakdown:
-          type: object
-        findings:
-          type: array
-          items:
-            type: object
-        portScan:
-          type: object
-        redirect:
-          type: object
-        aiSummary:
-          type: string
-        explanation:
-          type: object
-          properties:
-            Identify:
-              type: string
-            Protect:
-              type: string
-            Detect:
-              type: string
-        timestamp:
-          type: string
-          format: date-time
-
-    # ── Health ────────────────────────────────
-    HealthResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        status:
-          type: string
-          example: ok
-        timestamp:
-          type: string
-          format: date-time
-        supabase:
-          type: string
-          enum: [connected, unreachable]
-
-    # ── Test ──────────────────────────────────
-    TestResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        message:
-          type: string
-        timestamp:
-          type: string
-          format: date-time
-
-    EchoResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        echo:
-          type: string
-        timestamp:
-          type: string
-          format: date-time
-
-    EchoPostResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        received:
-          type: object
-        timestamp:
-          type: string
-          format: date-time
-
-    SuccessResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-
-# ══════════════════════════════════════════════
-#  PATHS
-# ══════════════════════════════════════════════
 paths:
-  # ── Auth ────────────────────────────────────
-  /auth/login:
-    post:
-      tags: [Auth]
-      summary: Login with email & password
-      description: Authenticates a user via Supabase and returns JWT tokens.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/LoginRequest"
+  /health:
+    get:
+      tags: [Health]
+      summary: "Service and database reachability"
+      description: "Always answers 200 while the API is up; `supabase` says whether the database answered."
+      operationId: getHealth
+      security: []
+      x-roles: [none]
       responses:
         "200":
-          description: Successful login
+          description: "API is up"
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/LoginResponse"
-        "400":
-          description: Invalid credentials
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+                type: object
+                required: [success, status, service, timestamp, supabase]
+                properties:
+                  success: { type: boolean, example: true }
+                  status: { type: string, example: ok }
+                  service: { type: string, example: assetra-api }
+                  timestamp: { type: string, format: date-time }
+                  supabase: { type: string, enum: [connected, unreachable] }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /auth/register:
     post:
       tags: [Auth]
-      summary: Register a new account
-      description: Creates a new user in Supabase Auth.
+      summary: "Create an account"
+      description: |
+        Creates the user. When the project does not require e-mail confirmation the response also
+        sets both auth cookies and `needsEmailConfirmation` is false; otherwise no cookie is set.
+        Errors: `400 REGISTER_FAILED`, `422 VALIDATION_ERROR`, `429 RATE_LIMITED`.
+      operationId: register
+      security: []
+      x-roles: [none]
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              $ref: "#/components/schemas/RegisterRequest"
+            schema: { $ref: "#/components/schemas/RegisterRequest" }
       responses:
-        "200":
-          description: Registration successful
+        "201":
+          description: "Account created"
+          headers:
+            Set-Cookie:
+              description: "`assetra_access` and `assetra_refresh`, only when a session was created."
+              schema: { type: string }
           content:
             application/json:
               schema:
                 type: object
-                description: Supabase signup response
-        "400":
-          description: Registration error (e.g. email already taken)
+                required: [success, user, needsEmailConfirmation]
+                properties:
+                  success: { type: boolean, example: true }
+                  user: { $ref: "#/components/schemas/AuthUser" }
+                  needsEmailConfirmation: { type: boolean }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: "Sign in"
+      description: |
+        Sets `assetra_access` (1 hour) and `assetra_refresh` (7 days).
+        Errors: `401 INVALID_CREDENTIALS`, `422 VALIDATION_ERROR`, `429 RATE_LIMITED`.
+      operationId: login
+      security: []
+      x-roles: [none]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequest" }
+      responses:
+        "200":
+          description: "Signed in"
+          headers:
+            Set-Cookie:
+              description: "`assetra_access` and `assetra_refresh`."
+              schema: { type: string }
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                type: object
+                required: [success, user]
+                properties:
+                  success: { type: boolean, example: true }
+                  user: { $ref: "#/components/schemas/AuthUser" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /auth/refresh:
     post:
       tags: [Auth]
-      summary: Refresh access token
-      description: Uses a valid refresh_token to obtain a new access_token.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/RefreshRequest"
-      responses:
-        "200":
-          description: Tokens refreshed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/RefreshResponse"
-        "400":
-          description: Missing refresh_token
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          description: Refresh failed / token expired
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-  # ── Organization ────────────────────────────
-  /assessment/my-organizations:
-    get:
-      tags: [Organization]
-      summary: List my organizations
-      description: Returns all organizations the authenticated user belongs to, with their role.
-      security:
-        - BearerAuth: []
-      responses:
-        "200":
-          description: List of organizations
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MyOrganizationsResponse"
-        "401":
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-  /assessment/create-organization:
-    post:
-      tags: [Organization]
-      summary: Create a new organization
+      summary: "Renew both cookies"
       description: |
-        Creates a new organization (or finds an existing one with the same name)
-        and links the current user as `admin`.
+        Reads the `assetra_refresh` cookie and sets a fresh pair. When the cookie is missing or
+        no longer valid both cookies are cleared and the answer is `401 UNAUTHORIZED`.
+      operationId: refreshSession
       security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateOrganizationRequest"
-      responses:
-        "200":
-          description: Organization created or found
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CreateOrganizationResponse"
-        "400":
-          description: Missing organization name
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-  # ── Assessment ──────────────────────────────
-  /assessment/create:
-    post:
-      tags: [Assessment]
-      summary: Create a new assessment
-      description: Creates a new assessment in `draft` status for the given organization.
-      security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateAssessmentRequest"
-      responses:
-        "200":
-          description: Assessment created
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CreateAssessmentResponse"
-        "400":
-          description: Missing required fields
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-  /assessment/questions/{role}:
-    get:
-      tags: [Assessment]
-      summary: Get NIST questions by role
-      description: Returns all NIST CSF questions filtered by the given role/mode.
-      security:
-        - BearerAuth: []
+        - RefreshCookie: []
+      x-roles: [none]
       parameters:
-        - name: role
-          in: path
+        - in: cookie
+          name: assetra_refresh
           required: true
-          schema:
-            type: string
-          description: The assessment mode/role (e.g. `self`, `auditor`)
-          example: self
+          schema: { type: string }
       responses:
         "200":
-          description: Questions retrieved
+          description: "Session renewed"
+          headers:
+            Set-Cookie:
+              description: "`assetra_access` and `assetra_refresh`."
+              schema: { type: string }
           content:
             application/json:
               schema:
                 type: object
+                required: [success, user]
                 properties:
-                  success:
-                    type: boolean
-                  questions:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Question"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+                  success: { type: boolean, example: true }
+                  user: { $ref: "#/components/schemas/AuthUser" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
-  /assessment/submit-all:
+  /auth/logout:
     post:
-      tags: [Assessment]
-      summary: Submit all answers at once
-      description: |
-        Submits all subcategory answers for an assessment and updates status to `submitted`.
-      security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SubmitAllRequest"
+      tags: [Auth]
+      summary: "Sign out"
+      description: "Clears both cookies. Needs no login and always answers 200."
+      operationId: logout
+      security: []
+      x-roles: [none]
       responses:
         "200":
-          description: Submission successful
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SuccessResponse"
-        "400":
-          description: Answers required
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-  /assessment/submit-subcategory:
-    post:
-      tags: [Assessment]
-      summary: Submit a single subcategory
-      description: |
-        Submits answers for one subcategory, calculates maturity / inherent / residual
-        scores, and stores results.
-      security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SubmitSubcategoryRequest"
-      responses:
-        "200":
-          description: Subcategory scored
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SubmitSubcategoryResponse"
-        "400":
-          description: Validation error
+          description: "Cookies cleared"
+          headers:
+            Set-Cookie:
+              description: "Expired `assetra_access` and `assetra_refresh`."
+              schema: { type: string }
           content:
             application/json:
               schema:
                 type: object
+                required: [success]
                 properties:
-                  success:
-                    type: boolean
-                    example: false
-                  message:
-                    type: string
+                  success: { type: boolean, example: true }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
-  /assessment/auditor-review:
-    post:
-      tags: [Assessment]
-      summary: Auditor review decision
-      description: |
-        Allows an auditor to approve or request revision for an assessment.
-        Requires auditor/admin role.
-      security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/AuditorReviewRequest"
-      responses:
-        "200":
-          description: Review recorded
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SuccessResponse"
-        "400":
-          description: Invalid decision
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "403":
-          description: Insufficient role
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-  /assessment/approve-finalize:
-    post:
-      tags: [Assessment]
-      summary: Approve & finalize assessment
-      description: |
-        Calculates aggregate scores across all subcategories, classifies the risk tier,
-        and marks the assessment as `finalized`. Requires auditor/admin role.
-      security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ApproveFinalizeRequest"
-      responses:
-        "200":
-          description: Assessment finalized
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ApproveFinalizeResponse"
-        "400":
-          description: Already finalized or no results
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "403":
-          description: Insufficient role
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "404":
-          description: Assessment not found
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-  /assessment/auditor-summary:
-    post:
-      tags: [Assessment]
-      summary: Save auditor summary
-      description: |
-        Saves a free-text auditor summary on a finalized assessment.
-        Requires auditor/admin role.
-      security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/AuditorSummaryRequest"
-      responses:
-        "200":
-          description: Summary saved
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                  message:
-                    type: string
-                    example: Auditor summary saved
-        "400":
-          description: Assessment not finalized yet
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "403":
-          description: Insufficient role
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "404":
-          description: Assessment not found
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-  /assessment/generate-summary:
-    post:
-      tags: [Assessment]
-      summary: Generate AI executive summary
-      description: |
-        Aggregates subcategory results, calculates maturity & residual averages,
-        classifies the risk tier, and generates an AI-written executive summary.
-      security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/GenerateSummaryRequest"
-      responses:
-        "200":
-          description: Summary generated
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/GenerateSummaryResponse"
-        "400":
-          description: Missing assessment_id or no results found
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-  /assessment/list:
+  /auth/me:
     get:
-      tags: [Assessment]
-      summary: List assessments for my organization
-      description: Returns all assessments belonging to the user's organization.
-      security:
-        - BearerAuth: []
+      tags: [Auth]
+      summary: "Current user"
+      operationId: getMe
+      x-roles: [any_authenticated]
       responses:
         "200":
-          description: Assessment list
+          description: "The signed-in user"
           content:
             application/json:
               schema:
                 type: object
+                required: [success, user]
                 properties:
-                  success:
-                    type: boolean
-                  data:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Assessment"
-        "403":
-          description: No organization access
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+                  success: { type: boolean, example: true }
+                  user: { $ref: "#/components/schemas/AuthUser" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
-  /assessment/review/drafts:
+  /orgs:
     get:
-      tags: [Assessment]
-      summary: List draft assessments (auditor)
+      tags: [Organizations]
+      summary: "Organizations the user belongs to"
+      description: "One entry per membership, with the caller's role and audience tag in that organization."
+      operationId: listOrganizations
+      x-roles: [any_authenticated]
+      responses:
+        "200":
+          description: "Memberships"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, organizations]
+                properties:
+                  success: { type: boolean, example: true }
+                  organizations:
+                    type: array
+                    items: { $ref: "#/components/schemas/OrganizationMembership" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    post:
+      tags: [Organizations]
+      summary: "Create an organization"
+      description: "The caller becomes its `org_admin`. Errors: `422 VALIDATION_ERROR`."
+      operationId: createOrganization
+      x-roles: [any_authenticated]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateOrganizationRequest" }
+      responses:
+        "201":
+          description: "Organization created"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, organization]
+                properties:
+                  success: { type: boolean, example: true }
+                  organization: { $ref: "#/components/schemas/OrganizationCreated" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/members:
+    get:
+      tags: [Organizations]
+      summary: "Members of the organization"
       description: |
-        Returns all draft assessments for the user's organization.
-        Requires admin or auditor role.
-      security:
-        - BearerAuth: []
-      responses:
-        "200":
-          description: Draft list
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                  drafts:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Assessment"
-        "403":
-          description: Access denied (not admin/auditor)
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-  /assessment/{id}/report:
-    get:
-      tags: [Assessment]
-      summary: Get assessment report
-      description: Returns the full assessment data plus executive summary and function results.
-      security:
-        - BearerAuth: []
+        Every member of the organization can read this list, including each member's name and e-mail.
+        `pendingInvites` is present only for `org_admin`.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`.
+      operationId: listMembers
+      x-roles: [any_member]
       parameters:
-        - name: id
-          in: path
+        - $ref: "#/components/parameters/OrgId"
+      responses:
+        "200":
+          description: "Members"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, members]
+                properties:
+                  success: { type: boolean, example: true }
+                  members:
+                    type: array
+                    items: { $ref: "#/components/schemas/Member" }
+                  pendingInvites:
+                    type: array
+                    items: { $ref: "#/components/schemas/PendingInvite" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/invites:
+    post:
+      tags: [Organizations]
+      summary: "Create an invite link"
+      description: |
+        Returns a single-use link, valid for 7 days, that the invitee opens while signed in with the
+        invited e-mail. The raw token appears only in this response. Errors: `400 INVALID_ORG_ID`,
+        `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`, `422 VALIDATION_ERROR`.
+      operationId: createInvite
+      x-roles: [org_admin]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateInviteRequest" }
+      responses:
+        "201":
+          description: "Invite created"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, invite]
+                properties:
+                  success: { type: boolean, example: true }
+                  invite: { $ref: "#/components/schemas/Invite" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/members/{memberId}:
+    patch:
+      tags: [Organizations]
+      summary: "Change a member's role or audience tag"
+      description: |
+        Send at least one of `role` and `audience_tag` (`null` clears the tag).
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `404 MEMBER_NOT_FOUND`, `409 LAST_ORG_ADMIN` (the last admin cannot be demoted),
+        `422 VALIDATION_ERROR`.
+      operationId: updateMember
+      x-roles: [org_admin]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/MemberId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateMemberRequest" }
+      responses:
+        "200":
+          description: "Member updated"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, member]
+                properties:
+                  success: { type: boolean, example: true }
+                  member: { $ref: "#/components/schemas/MemberRow" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    delete:
+      tags: [Organizations]
+      summary: "Remove a member"
+      description: |
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `404 MEMBER_NOT_FOUND`, `409 LAST_ORG_ADMIN` (the last admin cannot be removed),
+        `422 VALIDATION_ERROR` (malformed id).
+      operationId: removeMember
+      x-roles: [org_admin]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/MemberId"
+      responses:
+        "200": { $ref: "#/components/responses/SuccessOnly" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /invites/{token}/accept:
+    post:
+      tags: [Organizations]
+      summary: "Accept an invite"
+      description: |
+        The signed-in account must use the e-mail the invite was issued for. The invite is single
+        use. Errors: `403 INVITE_EMAIL_MISMATCH`, `404 INVITE_NOT_FOUND`,
+        `409 ALREADY_MEMBER`, `410 INVITE_ALREADY_USED`, `410 INVITE_EXPIRED`,
+        `422 VALIDATION_ERROR`.
+      operationId: acceptInvite
+      x-roles: [any_authenticated]
+      parameters:
+        - in: path
+          name: token
           required: true
-          schema:
-            type: string
-            format: uuid
-          description: Assessment ID
+          description: "The raw token at the end of the invite link."
+          schema: { type: string, minLength: 1, maxLength: 256 }
       responses:
         "200":
-          description: Report data
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ReportResponse"
-        "404":
-          description: Assessment not found
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-  /assessment/{organizationId}/list:
-    get:
-      tags: [Assessment]
-      summary: List assessments by organization ID
-      description: |
-        Returns assessments for a specific organization.
-        Called from the frontend via `listByOrganization()`.
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: organizationId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-          description: Organization ID
-      responses:
-        "200":
-          description: Assessment list for the organization
+          description: "Joined the organization"
           content:
             application/json:
               schema:
                 type: object
+                required: [success, membership]
                 properties:
-                  success:
-                    type: boolean
-                  data:
+                  success: { type: boolean, example: true }
+                  membership:
+                    type: object
+                    required: [organization_id, role, audience_tag]
+                    properties:
+                      organization_id: { type: string, format: uuid }
+                      role: { $ref: "#/components/schemas/OrgRole" }
+                      audience_tag:
+                        allOf: [{ $ref: "#/components/schemas/AudienceTag" }]
+                        nullable: true
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "410":
+          description: "`INVITE_ALREADY_USED` or `INVITE_EXPIRED`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/domains:
+    get:
+      tags: [Domains]
+      summary: "Registered domains"
+      description: "Newest first. Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`."
+      operationId: listDomains
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      responses:
+        "200":
+          description: "Domains"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, domains]
+                properties:
+                  success: { type: boolean, example: true }
+                  domains:
                     type: array
-                    items:
-                      $ref: "#/components/schemas/Assessment"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-
-  # ── URL Audit ───────────────────────────────
-  /url/audit:
+                    items: { $ref: "#/components/schemas/Domain" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
     post:
-      tags: [URL Audit]
-      summary: Run a full URL security audit
+      tags: [Domains]
+      summary: "Register a domain for verification"
       description: |
-        Performs DNS, header, TLS, port, and redirect analysis against the
-        provided URL. Maps findings to NIST CSF controls, calculates a risk
-        score, and generates an AI summary via DeepSeek.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UrlAuditRequest"
-      responses:
-        "200":
-          description: Audit completed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/UrlAuditResponse"
-        "400":
-          description: Invalid or missing URL
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    example: false
-                  message:
-                    type: string
-                    example: Valid URL is required
-        "500":
-          description: Audit processing error
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    example: false
-                  message:
-                    type: string
-
-  # ── Health ──────────────────────────────────
-  /health:
-    get:
-      tags: [Health]
-      summary: Health check
-      description: Confirms the API server is running and can reach Supabase.
-      responses:
-        "200":
-          description: Server is healthy
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HealthResponse"
-
-  # ── Test ────────────────────────────────────
-  /test:
-    get:
-      tags: [Test]
-      summary: Basic API test
-      description: Simple endpoint to verify routing is working.
-      responses:
-        "200":
-          description: API is working
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TestResponse"
-
-  /test/echo:
-    get:
-      tags: [Test]
-      summary: Echo query parameter
+        Stores the domain (lower-cased, no scheme, path, port or IP literal) with a fresh
+        `assetra-verify=...` token to publish as a DNS TXT record.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `409 DOMAIN_EXISTS`, `422 VALIDATION_ERROR`.
+      operationId: registerDomain
+      x-roles: [org_admin, security_lead]
       parameters:
-        - name: message
-          in: query
-          schema:
-            type: string
-          description: Message to echo back
-          example: hello
-      responses:
-        "200":
-          description: Echoed message
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EchoResponse"
-    post:
-      tags: [Test]
-      summary: Echo JSON body
+        - $ref: "#/components/parameters/OrgId"
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              required: [domain]
+              properties:
+                domain:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                  example: example.com
       responses:
-        "200":
-          description: Echoed body
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EchoPostResponse"
-
-  /test/error:
-    get:
-      tags: [Test]
-      summary: Simulated server error
-      description: Returns a 500 error for error-handling tests.
-      responses:
-        "500":
-          description: Simulated error
+        "201":
+          description: "Domain registered, not verified yet"
           content:
             application/json:
               schema:
                 type: object
+                required: [success, domain]
                 properties:
-                  success:
-                    type: boolean
-                    example: false
-                  message:
-                    type: string
-                    example: This is a simulated error for testing.
-                  timestamp:
-                    type: string
-                    format: date-time
+                  success: { type: boolean, example: true }
+                  domain: { $ref: "#/components/schemas/Domain" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/domains/{domainId}/verify:
+    post:
+      tags: [Domains]
+      summary: "Check the DNS TXT record"
+      description: |
+        Looks up the TXT records of the domain itself and compares them with the stored token.
+        A missing record is not an error: the answer is 200 with `verified: false`.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `404 DOMAIN_NOT_FOUND`, `422 VALIDATION_ERROR`.
+      operationId: verifyDomain
+      x-roles: [org_admin, security_lead]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/DomainId"
+      responses:
+        "200":
+          description: "Verification result"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [success, verified, domain]
+                    properties:
+                      success: { type: boolean, example: true }
+                      verified: { type: boolean, enum: [true] }
+                      domain: { $ref: "#/components/schemas/Domain" }
+                  - type: object
+                    required: [success, verified, expectedRecord, message]
+                    properties:
+                      success: { type: boolean, example: true }
+                      verified: { type: boolean, enum: [false] }
+                      expectedRecord: { type: string, example: "assetra-verify=0123456789abcdef0123456789abcdef" }
+                      message: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assets:
+    get:
+      tags: [Assets]
+      summary: "Asset registry"
+      description: |
+        Newest first, each asset with its latest scan and whether its host is covered by a verified
+        domain. Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `422 VALIDATION_ERROR`.
+      operationId: listAssets
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - in: query
+          name: status
+          schema: { $ref: "#/components/schemas/AssetStatus" }
+      responses:
+        "200":
+          description: "Assets"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, assets]
+                properties:
+                  success: { type: boolean, example: true }
+                  assets:
+                    type: array
+                    items: { $ref: "#/components/schemas/AssetListItem" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    post:
+      tags: [Assets]
+      summary: "Register an asset"
+      description: |
+        The CIA impact score is computed from the three ratings.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `422 VALIDATION_ERROR`.
+      operationId: createAsset
+      x-roles: [org_admin, security_lead]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateAssetRequest" }
+      responses:
+        "201":
+          description: "Asset created"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, asset]
+                properties:
+                  success: { type: boolean, example: true }
+                  asset: { $ref: "#/components/schemas/Asset" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assets/{assetId}:
+    patch:
+      tags: [Assets]
+      summary: "Edit an asset"
+      description: |
+        Send at least one field; nullable fields accept `null` to clear them.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `404 ASSET_NOT_FOUND`, `409 ASSET_RETIRED`, `422 VALIDATION_ERROR`.
+      operationId: updateAsset
+      x-roles: [org_admin, security_lead]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssetId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateAssetRequest" }
+      responses:
+        "200":
+          description: "Asset updated"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, asset]
+                properties:
+                  success: { type: boolean, example: true }
+                  asset: { $ref: "#/components/schemas/Asset" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assets/{assetId}/retire:
+    post:
+      tags: [Assets]
+      summary: "Retire an asset"
+      description: |
+        A retired asset keeps its scan history but can no longer be edited or scanned.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `404 ASSET_NOT_FOUND`, `422 VALIDATION_ERROR`.
+      operationId: retireAsset
+      x-roles: [org_admin, security_lead]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssetId"
+      responses:
+        "200":
+          description: "Asset retired"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, asset]
+                properties:
+                  success: { type: boolean, example: true }
+                  asset: { $ref: "#/components/schemas/Asset" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assets/{assetId}/scans:
+    get:
+      tags: [Assets]
+      summary: "Scan history of an asset"
+      description: |
+        Newest first; allowed for retired assets too. Errors: `400 INVALID_ORG_ID`,
+        `403 ORG_ACCESS_DENIED`, `404 ASSET_NOT_FOUND`, `422 VALIDATION_ERROR`.
+      operationId: listAssetScans
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssetId"
+      responses:
+        "200":
+          description: "Scans"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, scans]
+                properties:
+                  success: { type: boolean, example: true }
+                  scans:
+                    type: array
+                    items: { $ref: "#/components/schemas/Scan" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assets/{assetId}/scan:
+    post:
+      tags: [Assets]
+      summary: "Scan an asset"
+      description: |
+        Runs the passive scan against the asset URL and stores the result with a diff against the
+        previous scan. Exposed-port checks (`passive_plus_ports`) run only when the URL host is
+        covered by a DNS-verified domain; otherwise the profile is `passive_only`. An earlier open
+        finding is marked resolved only when this scan really checked it; an unreachable site
+        resolves nothing, and findings recorded for a different host or port are never resolved by a
+        scan of the current address. Draft assessments that contain the asset are re-evaluated with
+        the new scan. Errors: `400 ASSET_URL_REQUIRED`, `400 INVALID_ORG_ID`,
+        `400 SSRF_BLOCKED`, `403 ORG_ACCESS_DENIED`, `404 ASSET_NOT_FOUND`, `409 ASSET_RETIRED`,
+        `422 VALIDATION_ERROR`, `429 RATE_LIMITED`, `504 SCAN_TIMEOUT`.
+      operationId: scanAsset
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssetId"
+      responses:
+        "201":
+          description: "Scan stored"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, domainVerified, scan, findings, diff]
+                properties:
+                  success: { type: boolean, example: true }
+                  domainVerified: { type: boolean }
+                  scan: { $ref: "#/components/schemas/Scan" }
+                  findings:
+                    type: array
+                    items: { $ref: "#/components/schemas/ScanFinding" }
+                  diff: { $ref: "#/components/schemas/ScanDiff" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "504": { $ref: "#/components/responses/ScanTimeout" }
+
+  /scanner/quick-scan:
+    post:
+      tags: [Scanner]
+      summary: "Passive scan of any public URL"
+      description: |
+        Always `passive_only`: no TCP port is probed. The result is stored for the organization
+        without an asset; link it later with `attach-asset`. Errors: `400 SSRF_BLOCKED`,
+        `403 ORG_ACCESS_DENIED`, `422 VALIDATION_ERROR`, `429 RATE_LIMITED` (10 per minute for the
+        organization), `504 SCAN_TIMEOUT`.
+      operationId: quickScan
+      x-roles: [any_member]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url, organization_id]
+              properties:
+                url:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                  description: "An http or https URL."
+                  example: https://example.com
+                organization_id: { type: string, format: uuid }
+      responses:
+        "201":
+          description: "Scan stored"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, scan, findings]
+                properties:
+                  success: { type: boolean, example: true }
+                  scan: { $ref: "#/components/schemas/Scan" }
+                  findings:
+                    type: array
+                    items: { $ref: "#/components/schemas/ScanFinding" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "504": { $ref: "#/components/responses/ScanTimeout" }
+
+  /scanner/scans/{scanId}:
+    get:
+      tags: [Scanner]
+      summary: "One stored scan with its findings"
+      description: |
+        Readable by any member of the organization that owns the scan.
+        Errors: `403 ORG_ACCESS_DENIED`, `404 SCAN_NOT_FOUND`, `422 VALIDATION_ERROR`.
+      operationId: getScan
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/ScanId"
+      responses:
+        "200":
+          description: "Scan and findings"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, scan, findings]
+                properties:
+                  success: { type: boolean, example: true }
+                  scan: { $ref: "#/components/schemas/Scan" }
+                  findings:
+                    type: array
+                    items: { $ref: "#/components/schemas/ScanFinding" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /scanner/scans/{scanId}/attach-asset:
+    post:
+      tags: [Scanner]
+      summary: "Link a stored scan to an asset"
+      description: |
+        Either send `existing_asset_id`, or describe a new asset (`name`, `confidentiality`,
+        `integrity` and `availability` are then required). A new asset takes the scan's target URL.
+        Errors: `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`, `404 SCAN_NOT_FOUND`,
+        `404 ASSET_NOT_FOUND`, `409 ASSET_RETIRED`, `422 SCAN_TARGET_MISMATCH` (the scan checked a
+        different host or port than the asset's URL), `422 VALIDATION_ERROR`. Draft assessments that
+        contain the asset are re-evaluated with the attached scan.
+      operationId: attachScanToAsset
+      x-roles: [org_admin, security_lead]
+      parameters:
+        - $ref: "#/components/parameters/ScanId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AttachAssetRequest" }
+      responses:
+        "201":
+          description: "Scan linked"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, asset, scan]
+                properties:
+                  success: { type: boolean, example: true }
+                  asset: { $ref: "#/components/schemas/Asset" }
+                  scan: { $ref: "#/components/schemas/Scan" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/evidence:
+    get:
+      tags: [Evidence]
+      summary: "Evidence vault"
+      description: |
+        Newest first, with the number of controls each file is linked to and whether it has expired.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`.
+      operationId: listEvidence
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      responses:
+        "200":
+          description: "Evidence artifacts"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, evidence]
+                properties:
+                  success: { type: boolean, example: true }
+                  evidence:
+                    type: array
+                    items: { $ref: "#/components/schemas/EvidenceListItem" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    post:
+      tags: [Evidence]
+      summary: "Upload an evidence file"
+      description: |
+        Multipart form. The file type is decided from the file content, not its name: PDF, PNG, JPEG,
+        DOCX or plain UTF-8 text (HTML, scripts and executables are refused). Maximum 10 MB. The file
+        goes to the private `evidence-vault` bucket and its SHA-256 hash is stored. When `expires_at`
+        is omitted it is `evidence_date` plus 365 days. New files start as `pending`.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `413 FILE_TOO_LARGE`, `422 FILE_REQUIRED`, `422 UPLOAD_ERROR`,
+        `422 INVALID_FILE_SIGNATURE`, `422 VALIDATION_ERROR`.
+      operationId: uploadEvidence
+      x-roles: [org_admin, security_lead, contributor]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, title, doc_type, evidence_date]
+              properties:
+                file: { type: string, format: binary }
+                title: { type: string, minLength: 2, maxLength: 200 }
+                doc_type: { $ref: "#/components/schemas/EvidenceDocType" }
+                evidence_date: { type: string, format: date, description: Date the evidence was produced. }
+                expires_at:
+                  type: string
+                  format: date
+                  description: "On or after `evidence_date`."
+      responses:
+        "201":
+          description: "Evidence stored"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, evidence]
+                properties:
+                  success: { type: boolean, example: true }
+                  evidence: { $ref: "#/components/schemas/Evidence" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413":
+          description: "`FILE_TOO_LARGE`: the file is over 10 MB."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/evidence/{evidenceId}:
+    delete:
+      tags: [Evidence]
+      summary: "Delete an evidence file"
+      description: |
+        Removes the file and its links to controls. Refused while a linked control sits in a finalized
+        or submitted assessment, or in a revision_required assessment on a control the auditor did not
+        reopen. Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `404 EVIDENCE_NOT_FOUND`, `409 EVIDENCE_LOCKED`, `422 VALIDATION_ERROR`.
+      operationId: deleteEvidence
+      x-roles: [org_admin, security_lead]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/EvidenceId"
+      responses:
+        "200": { $ref: "#/components/responses/SuccessOnly" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/evidence/{evidenceId}/download:
+    get:
+      tags: [Evidence]
+      summary: "Signed download link"
+      description: |
+        The link works for 300 seconds. Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`,
+        `404 EVIDENCE_NOT_FOUND`, `422 VALIDATION_ERROR`.
+      operationId: downloadEvidence
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/EvidenceId"
+      responses:
+        "200":
+          description: "Temporary download URL"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, downloadUrl, expiresInSeconds, filename]
+                properties:
+                  success: { type: boolean, example: true }
+                  downloadUrl: { type: string, format: uri }
+                  expiresInSeconds: { type: integer, example: 300 }
+                  filename: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/evidence/{evidenceId}/verify:
+    patch:
+      tags: [Evidence]
+      summary: "Verify or reject an evidence file"
+      description: |
+        Rejecting needs an `auditor_note` of at least 5 characters. A later call replaces the earlier
+        decision and re-evaluates the controls the file is linked to. The person who uploaded the
+        file cannot verify or reject it.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `403 SEPARATION_OF_DUTIES_VIOLATION`, `404 EVIDENCE_NOT_FOUND`, `422 VALIDATION_ERROR`.
+      operationId: verifyEvidence
+      x-roles: [auditor]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/EvidenceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [auditor_status]
+              properties:
+                auditor_status: { type: string, enum: [verified, rejected] }
+                auditor_note: { type: string, maxLength: 2000 }
+      responses:
+        "200":
+          description: "Decision stored"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, evidence]
+                properties:
+                  success: { type: boolean, example: true }
+                  evidence: { $ref: "#/components/schemas/Evidence" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /frameworks:
+    get:
+      tags: [Frameworks]
+      summary: "Active frameworks"
+      operationId: listFrameworks
+      x-roles: [any_authenticated]
+      responses:
+        "200":
+          description: "Frameworks"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, frameworks]
+                properties:
+                  success: { type: boolean, example: true }
+                  frameworks:
+                    type: array
+                    items: { $ref: "#/components/schemas/Framework" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /frameworks/{code}/controls:
+    get:
+      tags: [Frameworks]
+      summary: "Functions and controls of a framework"
+      description: "Each control lists the framework requirements it maps to. Errors: `404 FRAMEWORK_NOT_FOUND`."
+      operationId: listFrameworkControls
+      x-roles: [any_authenticated]
+      parameters:
+        - in: path
+          name: code
+          required: true
+          schema: { type: string, example: nist_csf_2 }
+      responses:
+        "200":
+          description: "Framework content"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, framework, domains, controls]
+                properties:
+                  success: { type: boolean, example: true }
+                  framework: { $ref: "#/components/schemas/Framework" }
+                  domains:
+                    type: array
+                    items: { $ref: "#/components/schemas/FrameworkDomain" }
+                  controls:
+                    type: array
+                    items: { $ref: "#/components/schemas/FrameworkControl" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assessments:
+    get:
+      tags: [Assessments]
+      summary: "Assessments of the organization"
+      description: "Newest first. Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`."
+      operationId: listAssessments
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      responses:
+        "200":
+          description: "Assessments"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, assessments]
+                properties:
+                  success: { type: boolean, example: true }
+                  assessments:
+                    type: array
+                    items: { $ref: "#/components/schemas/Assessment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    post:
+      tags: [Assessments]
+      summary: "Start an assessment"
+      description: |
+        Creates a draft with one control assessment per control of the framework and snapshots the
+        in-scope assets (by default all active production assets). With `carry_from_assessment_id`
+        the answers, N/A decisions, notes, targets, scoping answers, assets and still-valid evidence
+        of that finalized assessment are copied; every carried answer must then be confirmed or
+        changed before submission, and `carryForwardSummary` reports what was copied or skipped.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `404 ASSESSMENT_NOT_FOUND`, `404 FRAMEWORK_NOT_FOUND`, `409 ASSESSMENT_NOT_FINALIZED`,
+        `409 PERIOD_OVERLAP`, `422 FRAMEWORK_MISMATCH`, `422 INVALID_ASSET_SELECTION`,
+        `422 VALIDATION_ERROR`.
+      operationId: createAssessment
+      x-roles: [org_admin, security_lead]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateAssessmentRequest" }
+      responses:
+        "201":
+          description: "Draft assessment created"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, assessment]
+                properties:
+                  success: { type: boolean, example: true }
+                  assessment: { $ref: "#/components/schemas/Assessment" }
+                  carryForwardSummary: { $ref: "#/components/schemas/CarryForwardSummary" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assessments/{id}:
+    get:
+      tags: [Assessments]
+      summary: "Assessment workspace"
+      description: |
+        The assessment, its function roll-ups, every control with its answer, linked evidence and open
+        scan findings, the asset snapshots, and `needsFreshEvidence` (carried-over controls whose old
+        evidence expired or was rejected and that have no valid replacement yet). Once the assessment
+        is finalized, open findings and linked evidence are the copies frozen at finalization
+        (expiry judged on the finalization date), so the workspace matches the report.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `404 ASSESSMENT_NOT_FOUND`,
+        `422 VALIDATION_ERROR`.
+      operationId: getAssessment
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssessmentId"
+      responses:
+        "200":
+          description: "Workspace"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, assessment, domains, controls, assetSnapshots, needsFreshEvidence]
+                properties:
+                  success: { type: boolean, example: true }
+                  assessment: { $ref: "#/components/schemas/Assessment" }
+                  domains:
+                    type: array
+                    items: { $ref: "#/components/schemas/DomainResult" }
+                  controls:
+                    type: array
+                    items: { $ref: "#/components/schemas/WorkspaceControl" }
+                  assetSnapshots:
+                    type: array
+                    items: { $ref: "#/components/schemas/WorkspaceAssetSnapshot" }
+                  needsFreshEvidence:
+                    type: array
+                    items: { $ref: "#/components/schemas/NeedsFreshEvidence" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assessments/{id}/scoping:
+    patch:
+      tags: [Assessments]
+      summary: "Update scoping answers and in-scope assets"
+      description: |
+        `scoping_answers` is merged into the stored answers; a control whose scoping tags are all
+        answered `false` is marked not applicable ("Excluded by scoping") and comes back when one tag
+        turns true again. `asset_ids` replaces the in-scope assets with fresh snapshots.
+        Only a draft can change: `409 ASSESSMENT_NOT_EDITABLE` (submitted),
+        `409 CONTROL_LOCKED_IN_REVISION` (revision_required), `409 ASSESSMENT_LOCKED` (finalized).
+        Other errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `404 ASSESSMENT_NOT_FOUND`, `409 INVALID_STATUS_TRANSITION` (changed meanwhile),
+        `422 INVALID_ASSET_SELECTION`, `422 VALIDATION_ERROR`.
+      operationId: updateScoping
+      x-roles: [org_admin, security_lead]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssessmentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scoping_answers:
+                  type: object
+                  additionalProperties: { type: boolean }
+                asset_ids:
+                  type: array
+                  items: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Scoping updated"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, assessment]
+                properties:
+                  success: { type: boolean, example: true }
+                  assessment: { $ref: "#/components/schemas/Assessment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assessments/{id}/controls/{controlId}:
+    put:
+      tags: [Assessments]
+      summary: "Answer a control"
+      description: |
+        Send any subset of the fields. A contributor may edit a control only when it is assigned to
+        them, matches their audience tag, or is unassigned and they have no tag, and may not change
+        `assigned_to` or `target_maturity`. `confirm_carried_over: true` confirms a carried-over
+        answer; changing the maturity or applicability also confirms it. While the assessment is
+        `revision_required` only controls the auditor sent back can be edited.
+        Errors: `400 INVALID_ORG_ID`, `403 CONTROL_NOT_ASSIGNED`, `403 INSUFFICIENT_ROLE`,
+        `403 ORG_ACCESS_DENIED`, `404 ASSESSMENT_NOT_FOUND`, `404 CONTROL_ASSESSMENT_NOT_FOUND`,
+        `404 CONTROL_NOT_FOUND`, `409 ASSESSMENT_LOCKED`, `409 ASSESSMENT_NOT_EDITABLE`,
+        `409 CONTROL_LOCKED_IN_REVISION`, `422 VALIDATION_ERROR`.
+      operationId: updateControlAssessment
+      x-roles: [org_admin, security_lead, contributor]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssessmentId"
+        - $ref: "#/components/parameters/ControlId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateControlRequest" }
+      responses:
+        "200":
+          description: "Answer stored and the control re-evaluated"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, controlAssessment]
+                properties:
+                  success: { type: boolean, example: true }
+                  controlAssessment: { $ref: "#/components/schemas/ControlAssessment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assessments/{id}/controls/{controlId}/evidence:
+    post:
+      tags: [Assessments]
+      summary: "Link an evidence file to a control"
+      description: |
+        Same access rules and locks as answering the control. The file must belong to the same
+        organization. Errors: `400 INVALID_ORG_ID`, `403 CONTROL_NOT_ASSIGNED`,
+        `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`, `404 ASSESSMENT_NOT_FOUND`,
+        `404 CONTROL_ASSESSMENT_NOT_FOUND`, `404 CONTROL_NOT_FOUND`, `404 EVIDENCE_NOT_FOUND`,
+        `409 ASSESSMENT_LOCKED`, `409 ASSESSMENT_NOT_EDITABLE`, `409 CONTROL_LOCKED_IN_REVISION`,
+        `422 VALIDATION_ERROR`.
+      operationId: linkControlEvidence
+      x-roles: [org_admin, security_lead, contributor]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssessmentId"
+        - $ref: "#/components/parameters/ControlId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [evidence_id]
+              properties:
+                evidence_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Linked and the control re-evaluated"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, controlAssessment]
+                properties:
+                  success: { type: boolean, example: true }
+                  controlAssessment: { $ref: "#/components/schemas/ControlAssessment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assessments/{id}/controls/{controlId}/evidence/{evidenceId}:
+    delete:
+      tags: [Assessments]
+      summary: "Unlink an evidence file from a control"
+      description: |
+        The file stays in the vault. Same access rules and locks as linking.
+        Errors: `400 INVALID_ORG_ID`, `403 CONTROL_NOT_ASSIGNED`, `403 ORG_ACCESS_DENIED`,
+        `403 INSUFFICIENT_ROLE`, `404 ASSESSMENT_NOT_FOUND`, `404 CONTROL_ASSESSMENT_NOT_FOUND`,
+        `404 CONTROL_NOT_FOUND`, `404 EVIDENCE_NOT_FOUND`, `409 ASSESSMENT_LOCKED`,
+        `409 ASSESSMENT_NOT_EDITABLE`, `409 CONTROL_LOCKED_IN_REVISION`, `422 VALIDATION_ERROR`.
+      operationId: unlinkControlEvidence
+      x-roles: [org_admin, security_lead, contributor]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssessmentId"
+        - $ref: "#/components/parameters/ControlId"
+        - $ref: "#/components/parameters/EvidenceId"
+      responses:
+        "200":
+          description: "Unlinked and the control re-evaluated"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, controlAssessment]
+                properties:
+                  success: { type: boolean, example: true }
+                  controlAssessment: { $ref: "#/components/schemas/ControlAssessment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assessments/{id}/submit:
+    post:
+      tags: [Assessments]
+      summary: "Submit for auditor review"
+      description: |
+        Allowed from `draft` or `revision_required`. Every applicable control needs a claimed
+        maturity, every N/A control a justification, and every carried-over answer must be confirmed;
+        otherwise `422 INCOMPLETE_ASSESSMENT` lists the control ids in `details`
+        (`missing_claimed_maturity`, `missing_na_justification`, `unconfirmed_carried_over`).
+        On a first submit, assets that were retired since scoping are left out of the audit; they
+        are returned in `dropped_assets` and recorded in the audit log.
+        Other errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `404 ASSESSMENT_NOT_FOUND`, `409 ASSESSMENT_LOCKED`, `409 INVALID_STATUS_TRANSITION`,
+        `422 VALIDATION_ERROR`.
+      operationId: submitAssessment
+      x-roles: [org_admin, security_lead]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssessmentId"
+      responses:
+        "200":
+          description: "Submitted"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, assessment, dropped_assets]
+                properties:
+                  success: { type: boolean, example: true }
+                  assessment: { $ref: "#/components/schemas/Assessment" }
+                  dropped_assets:
+                    type: array
+                    description: "Retired assets that were left out of the audit."
+                    items:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assessments/{id}/review:
+    post:
+      tags: [Assessments]
+      summary: "Save auditor reviews, optionally requesting a revision"
+      description: |
+        Only while the assessment is `submitted`. A control marked `revision_required` needs an
+        `auditor_comment`; a maturity override needs an `auditor_override_reason` of at least 15
+        characters. With `request_revision: true` the assessment returns to `revision_required` and
+        only the flagged controls reopen (at least one must be flagged). A user who created, scoped,
+        edited or submitted the assessment cannot review it.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `403 SEPARATION_OF_DUTIES_VIOLATION`, `404 ASSESSMENT_NOT_FOUND`,
+        `404 CONTROL_ASSESSMENT_NOT_FOUND`, `409 ASSESSMENT_LOCKED`,
+        `409 INVALID_STATUS_TRANSITION`, `422 VALIDATION_ERROR`.
+      operationId: reviewAssessment
+      x-roles: [auditor]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssessmentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReviewRequest" }
+      responses:
+        "200":
+          description: "Reviews stored"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, assessment]
+                properties:
+                  success: { type: boolean, example: true }
+                  assessment: { $ref: "#/components/schemas/Assessment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assessments/{id}/finalize:
+    post:
+      tags: [Assessments]
+      summary: "Finalize the assessment"
+      description: |
+        Irreversible. Requires: no control left in `revision_required`; every control with an
+        evidence conflict approved or overridden; all linked evidence behind a claimed maturity of 3
+        or more verified. Freezes scores, evidence snapshots, scan findings and the executive
+        summary, then creates the POA&M items (`POST /orgs/{orgId}/poam/generate` repairs a failed
+        generation). Same separation-of-duties rule as `review`.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `403 SEPARATION_OF_DUTIES_VIOLATION`, `404 ASSESSMENT_NOT_FOUND`, `409 ASSESSMENT_LOCKED`,
+        `409 INVALID_STATUS_TRANSITION`, `409 REVISION_CONTROLS_OPEN`,
+        `409 UNRESOLVED_EVIDENCE_CONFLICTS`, `409 UNVERIFIED_EVIDENCE_PENDING`,
+        `422 VALIDATION_ERROR`.
+      operationId: finalizeAssessment
+      x-roles: [auditor]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssessmentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [auditor_summary]
+              properties:
+                auditor_summary: { type: string, minLength: 10, maxLength: 5000 }
+      responses:
+        "200":
+          description: "Finalized"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, assessment, domains]
+                properties:
+                  success: { type: boolean, example: true }
+                  assessment: { $ref: "#/components/schemas/Assessment" }
+                  domains:
+                    type: array
+                    items: { $ref: "#/components/schemas/DomainResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assessments/{id}/report:
+    get:
+      tags: [Assessments]
+      summary: "Gap report"
+      description: |
+        Exists only after finalization. Scan findings, scan scores and the executive summary are the
+        values frozen at finalization (`frozen` says which; an assessment finalized before freezing
+        existed is computed live). `poamItems` shows the current status of this audit's remediation
+        items. Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `404 ASSESSMENT_NOT_FOUND`,
+        `409 ASSESSMENT_NOT_FINALIZED`, `422 VALIDATION_ERROR`.
+      operationId: getAssessmentReport
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssessmentId"
+      responses:
+        "200":
+          description: "Report"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssessmentReport" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auditor/queue:
+    get:
+      tags: [Auditor]
+      summary: "Submitted assessments waiting for the caller"
+      description: |
+        Submitted assessments of every organization where the caller is `auditor`, those with the most
+        conflicts and unverified claims first. Empty for anyone who is not an auditor anywhere.
+      operationId: getAuditorQueue
+      x-roles: [any_authenticated]
+      responses:
+        "200":
+          description: "Queue"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, queue]
+                properties:
+                  success: { type: boolean, example: true }
+                  queue:
+                    type: array
+                    items: { $ref: "#/components/schemas/AuditorQueueItem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/dashboard:
+    get:
+      tags: [Dashboard]
+      summary: "Organization overview numbers"
+      description: "Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`."
+      operationId: getDashboard
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      responses:
+        "200":
+          description: "Overview"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Dashboard" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/poam:
+    get:
+      tags: [POA&M]
+      summary: "Remediation items"
+      description: |
+        Most urgent first (priority, then due date). Errors: `400 INVALID_ORG_ID`,
+        `403 ORG_ACCESS_DENIED`, `422 VALIDATION_ERROR`.
+      operationId: listPoamItems
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - in: query
+          name: status
+          schema: { $ref: "#/components/schemas/PoamStatus" }
+        - in: query
+          name: priority
+          schema: { $ref: "#/components/schemas/PoamPriority" }
+        - in: query
+          name: owner_user_id
+          schema: { type: string, format: uuid }
+        - in: query
+          name: assessment_id
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Items"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, items]
+                properties:
+                  success: { type: boolean, example: true }
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/PoamItem" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/poam/generate:
+    post:
+      tags: [POA&M]
+      summary: "Create the remediation items of a finalized assessment"
+      description: |
+        Runs automatically at finalization; call it again only to repair a failed run. Idempotent: a
+        second call answers `alreadyGenerated: true`. One item is created per maturity gap (applicable
+        control whose effective maturity is below target) and per high or critical scan finding type
+        per asset. A gap already covered by an active item (open, in progress, pending verification)
+        of another audit is skipped and counted in `skippedDuplicates`; an accepted or remediated item
+        of an earlier audit does not suppress a new one, so accepted risks are decided again at every
+        audit. Default due dates run from finalization: critical 15 days, high 30, medium 90, low 180.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `404 ASSESSMENT_NOT_FOUND`, `409 ASSESSMENT_NOT_FINALIZED`, `422 VALIDATION_ERROR`.
+      operationId: generatePoam
+      x-roles: [org_admin, security_lead]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assessment_id]
+              properties:
+                assessment_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Generation result"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, createdCount, skippedDuplicates, alreadyGenerated]
+                properties:
+                  success: { type: boolean, example: true }
+                  createdCount: { type: integer }
+                  skippedDuplicates: { type: integer }
+                  alreadyGenerated: { type: boolean }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/poam/{poamId}:
+    patch:
+      tags: [POA&M]
+      summary: "Change owner, due date or status"
+      description: |
+        Send at least one of `owner_user_id`, `due_date`, `status`; unknown fields are refused.
+        Who may do what: `org_admin` and `security_lead` change owner, due date and any status
+        move except remediation; `contributor` only moves the status of items they own, between open,
+        in_progress and pending_reverify; `auditor` only moves pending_reverify to `remediated`;
+        `accepted_risk` is `org_admin` only. Allowed moves: open to in_progress, pending_reverify or
+        accepted_risk; in_progress to open, pending_reverify or accepted_risk; pending_reverify to
+        in_progress, remediated or accepted_risk. `remediated` and `accepted_risk` are final.
+        `accepted_risk` needs `acceptance_reason` and `remediated` needs `resolution_note`, each at
+        least 15 characters (checked after the role). An auditor who owns the item cannot sign it off
+        (`403 SEPARATION_OF_DUTIES_VIOLATION`); a clean re-scan can still close it.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `403 SEPARATION_OF_DUTIES_VIOLATION`, `404 POAM_NOT_FOUND`, `409 INVALID_STATUS_TRANSITION`, `422 OWNER_NOT_IN_ORG`,
+        `422 VALIDATION_ERROR`.
+      operationId: updatePoamItem
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/PoamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdatePoamRequest" }
+      responses:
+        "200":
+          description: "Item updated"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, item]
+                properties:
+                  success: { type: boolean, example: true }
+                  item: { $ref: "#/components/schemas/PoamItem" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/poam/{poamId}/reverify:
+    post:
+      tags: [POA&M]
+      summary: "Re-scan the asset to confirm a fix"
+      description: |
+        Only for items created from a scan finding. Scans the asset like `POST .../scan`. The item
+        closes as `remediated` only when the finding is gone and the new scan really checked it; if
+        the finding is still there the item stays (a `pending_reverify` item goes back to
+        `in_progress`); if the scan could not check the finding (the site did not answer or answered
+        with a block or error page) the result is `inconclusive` and nothing changes. It is also
+        `inconclusive`, with `scan: null` and no scan run, when the asset's address no longer matches
+        the address the finding was found on. Scans share the 10 per minute limit of the organization.
+        A contributor may re-verify only items they own; an auditor may re-verify any item.
+        Errors: `400 ASSET_URL_REQUIRED`, `400 INVALID_ORG_ID`, `400 SSRF_BLOCKED`,
+        `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`, `404 ASSET_NOT_FOUND`,
+        `404 POAM_NOT_FOUND`, `409 ASSET_RETIRED`, `409 INVALID_STATUS_TRANSITION` (item already
+        final), `422 POAM_NOT_SCAN_BACKED`, `422 VALIDATION_ERROR`, `429 RATE_LIMITED`,
+        `504 SCAN_TIMEOUT`.
+      operationId: reverifyPoamItem
+      x-roles: [any_member]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/PoamId"
+      responses:
+        "200":
+          description: "Re-scan result"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, verified, inconclusive, message, remainingFinding, scan, item]
+                properties:
+                  success: { type: boolean, example: true }
+                  verified: { type: boolean }
+                  inconclusive: { type: boolean }
+                  message: { type: string }
+                  remainingFinding:
+                    type: object
+                    nullable: true
+                    required: [id, finding_type, severity, title]
+                    properties:
+                      id: { type: string, format: uuid }
+                      finding_type: { type: string }
+                      severity: { $ref: "#/components/schemas/Severity" }
+                      title: { type: string }
+                  scan:
+                    type: object
+                    nullable: true
+                    description: "Null when no scan was run because the asset's address changed."
+                    required: [id, scanned_at, scan_profile, score]
+                    properties:
+                      id: { type: string, format: uuid }
+                      scanned_at: { type: string, format: date-time }
+                      scan_profile: { $ref: "#/components/schemas/ScanProfile" }
+                      score: { type: number }
+                  item: { $ref: "#/components/schemas/PoamItem" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "504": { $ref: "#/components/responses/ScanTimeout" }
+
+components:
+  securitySchemes:
+    CookieAuth:
+      type: apiKey
+      in: cookie
+      name: assetra_access
+      description: |
+        Access token set by login, register (when it creates a session) and refresh. `httpOnly`,
+        `SameSite=Lax`, `Path=/`, `Secure` in production, one hour. A Bearer header carrying the same
+        token is accepted when the cookie is absent.
+    RefreshCookie:
+      type: apiKey
+      in: cookie
+      name: assetra_refresh
+      description: "Refresh token, same attributes as the access cookie, seven days. Used only by `POST /auth/refresh`."
+
+  parameters:
+    OrgId:
+      in: path
+      name: orgId
+      required: true
+      schema: { type: string, format: uuid }
+    MemberId:
+      in: path
+      name: memberId
+      required: true
+      schema: { type: string, format: uuid }
+    DomainId:
+      in: path
+      name: domainId
+      required: true
+      schema: { type: string, format: uuid }
+    AssetId:
+      in: path
+      name: assetId
+      required: true
+      schema: { type: string, format: uuid }
+    ScanId:
+      in: path
+      name: scanId
+      required: true
+      schema: { type: string, format: uuid }
+    EvidenceId:
+      in: path
+      name: evidenceId
+      required: true
+      schema: { type: string, format: uuid }
+    AssessmentId:
+      in: path
+      name: id
+      required: true
+      description: "Assessment id."
+      schema: { type: string, format: uuid }
+    ControlId:
+      in: path
+      name: controlId
+      required: true
+      schema: { type: string, format: uuid }
+    PoamId:
+      in: path
+      name: poamId
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    SuccessOnly:
+      description: "Done"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [success]
+            properties:
+              success: { type: boolean, example: true }
+    BadRequest:
+      description: |
+        `INVALID_ORG_ID` (the organization id in the path is not a UUID), `INVALID_JSON`,
+        and the operation-specific 400 codes listed in its description.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Unauthorized:
+      description: |
+        `UNAUTHORIZED` (no valid session; login also uses `INVALID_CREDENTIALS`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Forbidden:
+      description: |
+        `ORG_ACCESS_DENIED` (not a member of the organization), `INSUFFICIENT_ROLE`, and the
+        operation-specific 403 codes listed in its description.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    NotFound:
+      description: "The `*_NOT_FOUND` code listed in the operation description."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Conflict:
+      description: "The 409 code listed in the operation description (state or uniqueness conflict)."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    ValidationError:
+      description: "`VALIDATION_ERROR`; `details` has one entry per problem."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ValidationErrorResponse" }
+    RateLimited:
+      description: "`RATE_LIMITED`."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    ScanTimeout:
+      description: "`SCAN_TIMEOUT`: the scan or the target took too long."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [success, code, message]
+      properties:
+        success: { type: boolean, enum: [false] }
+        code: { type: string, example: INSUFFICIENT_ROLE }
+        message: { type: string }
+        details:
+          description: "Present on some errors, for example the control ids behind `INCOMPLETE_ASSESSMENT`."
+    ValidationErrorResponse:
+      type: object
+      required: [success, code, message, details]
+      properties:
+        success: { type: boolean, enum: [false] }
+        code: { type: string, enum: [VALIDATION_ERROR] }
+        message: { type: string, example: Validation failed }
+        details:
+          type: array
+          items:
+            type: object
+            required: [source, path, code, message]
+            properties:
+              source: { type: string, enum: [body, query, params] }
+              path:
+                type: array
+                items:
+                  oneOf: [{ type: string }, { type: integer }]
+              code: { type: string }
+              message: { type: string }
+
+    AuthUser:
+      type: object
+      required: [id, email]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+    RegisterRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, maxLength: 128 }
+        full_name: { type: string, minLength: 1, maxLength: 120 }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 1 }
+
+    OrgRole:
+      type: string
+      enum: [org_admin, security_lead, contributor, auditor]
+    AudienceTag:
+      type: string
+      enum: [technical, governance, business]
+    CreateOrganizationRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        business_sector: { type: string, minLength: 1, maxLength: 120 }
+        employee_range: { type: string, minLength: 1, maxLength: 60 }
+    OrganizationCreated:
+      type: object
+      required: [id, name, slug, business_sector, employee_range, created_at, role]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        business_sector: { type: string, nullable: true }
+        employee_range: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        role: { type: string, enum: [org_admin] }
+    OrganizationMembership:
+      type: object
+      required: [id, name, slug, business_sector, employee_range, role, audience_tag, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        business_sector: { type: string, nullable: true }
+        employee_range: { type: string, nullable: true }
+        role: { $ref: "#/components/schemas/OrgRole" }
+        audience_tag:
+          allOf: [{ $ref: "#/components/schemas/AudienceTag" }]
+          nullable: true
+        created_at: { type: string, format: date-time }
+    Member:
+      type: object
+      required: [id, user_id, role, audience_tag, created_at, full_name, email]
+      properties:
+        id: { type: string, format: uuid, description: Membership id (used in the member routes). }
+        user_id: { type: string, format: uuid }
+        role: { $ref: "#/components/schemas/OrgRole" }
+        audience_tag:
+          allOf: [{ $ref: "#/components/schemas/AudienceTag" }]
+          nullable: true
+        created_at: { type: string, format: date-time }
+        full_name: { type: string, nullable: true }
+        email: { type: string, nullable: true }
+    MemberRow:
+      type: object
+      required: [id, user_id, role, audience_tag, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        role: { $ref: "#/components/schemas/OrgRole" }
+        audience_tag:
+          allOf: [{ $ref: "#/components/schemas/AudienceTag" }]
+          nullable: true
+        created_at: { type: string, format: date-time }
+    PendingInvite:
+      type: object
+      required: [id, email, role, audience_tag, expires_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        role: { $ref: "#/components/schemas/OrgRole" }
+        audience_tag:
+          allOf: [{ $ref: "#/components/schemas/AudienceTag" }]
+          nullable: true
+        expires_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+    CreateInviteRequest:
+      type: object
+      required: [email, role]
+      properties:
+        email: { type: string, format: email, description: Stored in lower case. }
+        role: { $ref: "#/components/schemas/OrgRole" }
+        audience_tag:
+          allOf: [{ $ref: "#/components/schemas/AudienceTag" }]
+          nullable: true
+    Invite:
+      type: object
+      required: [id, email, role, audience_tag, expires_at, inviteUrl]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        role: { $ref: "#/components/schemas/OrgRole" }
+        audience_tag:
+          allOf: [{ $ref: "#/components/schemas/AudienceTag" }]
+          nullable: true
+        expires_at: { type: string, format: date-time }
+        inviteUrl: { type: string, description: "`<APP_ORIGIN>/invites/<token>`." }
+    UpdateMemberRequest:
+      type: object
+      description: "At least one of the two fields."
+      properties:
+        role: { $ref: "#/components/schemas/OrgRole" }
+        audience_tag:
+          allOf: [{ $ref: "#/components/schemas/AudienceTag" }]
+          nullable: true
+
+    Domain:
+      type: object
+      required: [id, domain, verification_token, verified_at, verified_by, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        domain: { type: string }
+        verification_token:
+          type: string
+          description: "Publish this exact value as a TXT record on the domain."
+          example: assetra-verify=0123456789abcdef0123456789abcdef
+        verified_at: { type: string, format: date-time, nullable: true }
+        verified_by: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+
+    AssetType:
+      type: string
+      enum: [web_app, api, server, database, network, endpoint, saas]
+    Environment:
+      type: string
+      enum: [prod, staging, dev]
+    CiaLevel:
+      type: string
+      enum: [low, medium, high]
+    AssetStatus:
+      type: string
+      enum: [active, retired]
+    CreateAssetRequest:
+      type: object
+      required: [name, asset_type, confidentiality, integrity, availability]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 160 }
+        asset_type: { $ref: "#/components/schemas/AssetType" }
+        url: { type: string, maxLength: 2048, description: An http or https URL; needed to scan the asset. }
+        hostname: { type: string, minLength: 1, maxLength: 255 }
+        owner: { type: string, minLength: 1, maxLength: 160 }
+        location: { type: string, minLength: 1, maxLength: 160 }
+        environment:
+          allOf: [{ $ref: "#/components/schemas/Environment" }]
+          default: prod
+        confidentiality: { $ref: "#/components/schemas/CiaLevel" }
+        integrity: { $ref: "#/components/schemas/CiaLevel" }
+        availability: { $ref: "#/components/schemas/CiaLevel" }
+    UpdateAssetRequest:
+      type: object
+      description: "At least one field."
+      properties:
+        name: { type: string, minLength: 1, maxLength: 160 }
+        asset_type: { $ref: "#/components/schemas/AssetType" }
+        url: { type: string, maxLength: 2048, nullable: true }
+        hostname: { type: string, minLength: 1, maxLength: 255, nullable: true }
+        owner: { type: string, minLength: 1, maxLength: 160, nullable: true }
+        location: { type: string, minLength: 1, maxLength: 160, nullable: true }
+        environment: { $ref: "#/components/schemas/Environment" }
+        confidentiality: { $ref: "#/components/schemas/CiaLevel" }
+        integrity: { $ref: "#/components/schemas/CiaLevel" }
+        availability: { $ref: "#/components/schemas/CiaLevel" }
+    Asset:
+      type: object
+      required: [id, organization_id, name, asset_type, url, hostname, owner, location, environment, confidentiality, integrity, availability, cia_impact_score, status, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        name: { type: string }
+        asset_type: { $ref: "#/components/schemas/AssetType" }
+        url: { type: string, nullable: true }
+        hostname: { type: string, nullable: true }
+        owner: { type: string, nullable: true }
+        location: { type: string, nullable: true }
+        environment: { $ref: "#/components/schemas/Environment" }
+        confidentiality: { $ref: "#/components/schemas/CiaLevel" }
+        integrity: { $ref: "#/components/schemas/CiaLevel" }
+        availability: { $ref: "#/components/schemas/CiaLevel" }
+        cia_impact_score: { type: number, description: "Highest rating times 0.6 plus the average times 0.4 (low=1, medium=3, high=5)." }
+        status: { $ref: "#/components/schemas/AssetStatus" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    AssetListItem:
+      allOf:
+        - $ref: "#/components/schemas/Asset"
+        - type: object
+          required: [latest_scan, domain_verified]
+          properties:
+            latest_scan:
+              type: object
+              nullable: true
+              description: "Summary of the newest scan, or null when the asset was never scanned."
+              properties:
+                id: { type: string, format: uuid }
+                asset_id: { type: string, format: uuid }
+                scan_profile: { $ref: "#/components/schemas/ScanProfile" }
+                target_url: { type: string }
+                score: { type: number }
+                summary_counts_json: { $ref: "#/components/schemas/SummaryCounts" }
+                diff_from_scan_id: { type: string, format: uuid, nullable: true }
+                diff_json:
+                  allOf: [{ $ref: "#/components/schemas/ScanDiff" }]
+                  nullable: true
+                scanned_at: { type: string, format: date-time }
+            domain_verified:
+              type: boolean
+              description: "The host of the asset is a verified domain or one of its subdomains."
+
+    Severity:
+      type: string
+      enum: [low, medium, high, critical]
+    ScanProfile:
+      type: string
+      enum: [passive_only, passive_plus_ports]
+    SummaryCounts:
+      type: object
+      properties:
+        critical: { type: integer }
+        high: { type: integer }
+        medium: { type: integer }
+        low: { type: integer }
+    DiffableFinding:
+      type: object
+      properties:
+        findingType: { type: string }
+        controlCode: { type: string }
+        severity: { $ref: "#/components/schemas/Severity" }
+        title: { type: string }
+    ScanDiff:
+      type: object
+      required: [diffFromScanId, scoreDelta, newFindings, resolvedFindings, unchangedCount]
+      properties:
+        diffFromScanId: { type: string, format: uuid, nullable: true }
+        scoreDelta: { type: number }
+        newFindings:
+          type: array
+          items: { $ref: "#/components/schemas/DiffableFinding" }
+        resolvedFindings:
+          type: array
+          description: "Only findings the newer scan really checked."
+          items: { $ref: "#/components/schemas/DiffableFinding" }
+        unchangedCount: { type: integer }
+    Scan:
+      type: object
+      required: [id, organization_id, asset_id, scan_profile, target_url, resolved_ip, score, summary_counts_json, observations_json, diff_from_scan_id, diff_json, triggered_by, scanned_at]
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid, nullable: true }
+        scan_profile: { $ref: "#/components/schemas/ScanProfile" }
+        target_url: { type: string }
+        resolved_ip: { type: string, nullable: true }
+        score: { type: number }
+        summary_counts_json: { $ref: "#/components/schemas/SummaryCounts" }
+        observations_json:
+          type: object
+          additionalProperties: true
+          description: "Raw probe results (tls, http, redirect, dns, openPorts)."
+        diff_from_scan_id: { type: string, format: uuid, nullable: true }
+        diff_json:
+          allOf: [{ $ref: "#/components/schemas/ScanDiff" }]
+          nullable: true
+        triggered_by: { type: string, format: uuid }
+        scanned_at: { type: string, format: date-time }
+    ScanFinding:
+      type: object
+      required: [id, scan_id, organization_id, asset_id, control_code, finding_type, severity, title, description, remediation_hint, evidence_detail_json, status]
+      properties:
+        id: { type: string, format: uuid }
+        scan_id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid, nullable: true }
+        control_code: { type: string }
+        finding_type: { type: string }
+        severity: { $ref: "#/components/schemas/Severity" }
+        title: { type: string }
+        description: "{ type: string }"
+        remediation_hint: { type: string }
+        evidence_detail_json:
+          type: object
+          additionalProperties: true
+        status: { type: string, enum: [open, resolved] }
+    AttachAssetRequest:
+      type: object
+      description: "Send `existing_asset_id`, or `name`, `confidentiality`, `integrity` and `availability` for a new asset."
+      properties:
+        existing_asset_id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        asset_type:
+          allOf: [{ $ref: "#/components/schemas/AssetType" }]
+          description: "Defaults to web_app."
+        owner: { type: string, minLength: 1, maxLength: 160 }
+        location: { type: string, minLength: 1, maxLength: 160 }
+        environment:
+          allOf: [{ $ref: "#/components/schemas/Environment" }]
+          description: "Defaults to prod."
+        confidentiality: { $ref: "#/components/schemas/CiaLevel" }
+        integrity: { $ref: "#/components/schemas/CiaLevel" }
+        availability: { $ref: "#/components/schemas/CiaLevel" }
+
+    EvidenceDocType:
+      type: string
+      enum: [policy, screenshot, log, report, config_export]
+    AuditorStatus:
+      type: string
+      enum: [pending, verified, rejected]
+    Evidence:
+      type: object
+      required: [id, organization_id, title, doc_type, storage_path, original_filename, mime_type, size_bytes, sha256_hash, evidence_date, expires_at, auditor_status, auditor_note, verified_by, verified_at, uploaded_by, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        title: { type: string }
+        doc_type: { $ref: "#/components/schemas/EvidenceDocType" }
+        storage_path: { type: string }
+        original_filename: { type: string }
+        mime_type: { type: string }
+        size_bytes: { type: integer }
+        sha256_hash: { type: string }
+        evidence_date: { type: string, format: date }
+        expires_at: { type: string, format: date }
+        auditor_status: { $ref: "#/components/schemas/AuditorStatus" }
+        auditor_note: { type: string, nullable: true }
+        verified_by: { type: string, format: uuid, nullable: true }
+        verified_at: { type: string, format: date-time, nullable: true }
+        uploaded_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+    EvidenceListItem:
+      allOf:
+        - $ref: "#/components/schemas/Evidence"
+        - type: object
+          required: [linked_control_count, is_expired]
+          properties:
+            linked_control_count: { type: integer }
+            is_expired: { type: boolean }
+
+    Framework:
+      type: object
+      required: [id, code, name, version, is_active]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, example: nist_csf_2 }
+        name: { type: string }
+        version: { type: string }
+        is_active: { type: boolean }
+    FrameworkDomain:
+      type: object
+      required: [id, framework_id, code, name, sort_order]
+      properties:
+        id: { type: string, format: uuid }
+        framework_id: { type: string, format: uuid }
+        code: { type: string, example: GV }
+        name: { type: string, example: Govern }
+        sort_order: { type: integer }
+    Requirement:
+      type: object
+      required: [id, code, title, description, domain_id, domain_code]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        title: { type: string }
+        description: "{ type: string, nullable: true }"
+        domain_id: { type: string, format: uuid }
+        domain_code: { type: string }
+    Control:
+      type: object
+      required: [id, code, title, plain_question, audience_tag, applicable_asset_types, scoping_tags, rubric_json, weight, default_target_maturity]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        title: { type: string }
+        plain_question: { type: string }
+        audience_tag: { $ref: "#/components/schemas/AudienceTag" }
+        applicable_asset_types:
+          type: array
+          items: { type: string }
+        scoping_tags:
+          type: array
+          items: { type: string }
+        rubric_json:
+          description: "Maturity rubric (structure defined by the seed data)."
+        weight: { type: number }
+        default_target_maturity: { type: number }
+    FrameworkControl:
+      allOf:
+        - $ref: "#/components/schemas/Control"
+        - type: object
+          required: [domain_code, requirements]
+          properties:
+            domain_code: { type: string, nullable: true }
+            requirements:
+              type: array
+              items: { $ref: "#/components/schemas/Requirement" }
+
+    AssessmentStatus:
+      type: string
+      enum: [draft, submitted, revision_required, finalized]
+    RiskTier:
+      type: string
+      enum: [LOW, MEDIUM, HIGH, CRITICAL]
+    Assessment:
+      type: object
+      required: [id, organization_id, framework_id, title, period_start, period_end, scoping_answers_json, target_maturity_default, status, created_by, submitted_by, submitted_at, finalized_by, finalized_at, overall_maturity, overall_residual_risk, overall_risk_tier, executive_summary, auditor_summary, carried_from_assessment_id, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        framework_id: { type: string, format: uuid }
+        title: { type: string }
+        period_start: { type: string, format: date }
+        period_end: { type: string, format: date }
+        scoping_answers_json:
+          type: object
+          additionalProperties: { type: boolean }
+        target_maturity_default: { type: number }
+        status: { $ref: "#/components/schemas/AssessmentStatus" }
+        created_by: { type: string, format: uuid }
+        submitted_by: { type: string, format: uuid, nullable: true }
+        submitted_at: { type: string, format: date-time, nullable: true }
+        finalized_by: { type: string, format: uuid, nullable: true }
+        finalized_at: { type: string, format: date-time, nullable: true }
+        overall_maturity: { type: number, nullable: true }
+        overall_residual_risk: { type: number, nullable: true }
+        overall_risk_tier:
+          allOf: [{ $ref: "#/components/schemas/RiskTier" }]
+          nullable: true
+        executive_summary: { type: string, nullable: true }
+        auditor_summary: { type: string, nullable: true }
+        carried_from_assessment_id: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    CreateAssessmentRequest:
+      type: object
+      required: [title, period_start, period_end]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        framework_code: { type: string, minLength: 1, maxLength: 100, default: nist_csf_2 }
+        period_start: { type: string, format: date }
+        period_end: { type: string, format: date, description: On or after `period_start`. }
+        target_maturity_default: { type: number, minimum: 1, maximum: 5, default: 3 }
+        asset_ids:
+          type: array
+          description: "In-scope assets; omit for all active production assets (or the carried assets)."
+          items: { type: string, format: uuid }
+        carry_from_assessment_id:
+          type: string
+          format: uuid
+          description: "A finalized assessment of the same organization and framework."
+    CarryForwardSummary:
+      type: object
+      required: [clonedControls, skippedRetiredAssets, expiredEvidenceSkipped, rejectedEvidenceSkipped, unconfirmedControls]
+      properties:
+        clonedControls: { type: integer }
+        skippedRetiredAssets: { type: integer }
+        expiredEvidenceSkipped:
+          type: array
+          items: { $ref: "#/components/schemas/EvidenceRenewal" }
+        rejectedEvidenceSkipped:
+          type: array
+          items: { $ref: "#/components/schemas/EvidenceRenewal" }
+        unconfirmedControls:
+          type: integer
+          description: "Carried answers that must be confirmed or changed before submission."
+    EvidenceRenewal:
+      type: object
+      required: [evidence_id, title, expires_at, controls]
+      properties:
+        evidence_id: { type: string, format: uuid }
+        title: { type: string }
+        expires_at: { type: string }
+        controls:
+          type: array
+          items:
+            type: object
+            required: [id, code, title]
+            properties:
+              id: { type: string, format: uuid }
+              code: { type: string }
+              title: { type: string }
+    NeedsFreshEvidence:
+      allOf:
+        - $ref: "#/components/schemas/EvidenceRenewal"
+        - type: object
+          required: [reason]
+          properties:
+            reason: { type: string, enum: [expired, rejected] }
+    DomainResult:
+      type: object
+      required: [domain_id, domain_code, domain_name, sort_order, avg_claimed_maturity, avg_effective_maturity, avg_target_maturity, maturity_gap, avg_residual_risk, open_conflicts_count, unverified_count]
+      properties:
+        domain_id: { type: string, format: uuid }
+        domain_code: { type: string }
+        domain_name: { type: string }
+        sort_order: { type: integer }
+        avg_claimed_maturity: { type: number, nullable: true }
+        avg_effective_maturity: { type: number, nullable: true }
+        avg_target_maturity: { type: number, nullable: true }
+        maturity_gap: { type: number, nullable: true }
+        avg_residual_risk: { type: number, nullable: true }
+        open_conflicts_count: { type: integer }
+        unverified_count: { type: integer }
+    VerificationFlag:
+      type: string
+      enum: [UNVERIFIED_CLAIM, EVIDENCE_CONFLICT, STALE_EVIDENCE]
+    AuditorReviewStatus:
+      type: string
+      enum: [pending, approved, revision_required]
+    ControlAssessment:
+      type: object
+      required: [id, assessment_id, organization_id, control_id, assigned_to, is_applicable, na_justification, target_maturity, claimed_maturity, effective_maturity, inherent_likelihood, inherent_impact, inherent_score, residual_score, flags_json, evidence_snapshot_json, contributor_note, auditor_override_maturity, auditor_override_reason, auditor_review_status, auditor_comment, last_edited_by, carried_over_unconfirmed, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        assessment_id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        control_id: { type: string, format: uuid }
+        assigned_to: { type: string, format: uuid, nullable: true }
+        is_applicable: { type: boolean }
+        na_justification: { type: string, nullable: true }
+        target_maturity: { type: number }
+        claimed_maturity: { type: integer, nullable: true }
+        effective_maturity: { type: number, nullable: true, description: The claim after the verification rules (for example capped without verified evidence). }
+        inherent_likelihood: { type: number, nullable: true }
+        inherent_impact: { type: number, nullable: true }
+        inherent_score: { type: number, nullable: true }
+        residual_score: { type: number, nullable: true }
+        flags_json:
+          type: array
+          items: { $ref: "#/components/schemas/VerificationFlag" }
+        evidence_snapshot_json:
+          nullable: true
+          description: "Frozen list of the linked evidence, set at finalization."
+        contributor_note: { type: string, nullable: true }
+        auditor_override_maturity: { type: number, nullable: true }
+        auditor_override_reason: { type: string, nullable: true }
+        auditor_review_status: { $ref: "#/components/schemas/AuditorReviewStatus" }
+        auditor_comment: { type: string, nullable: true }
+        last_edited_by: { type: string, format: uuid, nullable: true }
+        carried_over_unconfirmed: { type: boolean }
+        updated_at: { type: string, format: date-time }
+    UpdateControlRequest:
+      type: object
+      properties:
+        is_applicable: { type: boolean }
+        na_justification: { type: string, maxLength: 2000, nullable: true }
+        target_maturity: { type: number, minimum: 1, maximum: 5, description: Not allowed for contributors. }
+        claimed_maturity: { type: integer, minimum: 1, maximum: 5, nullable: true }
+        inherent_likelihood: { type: number, minimum: 1, maximum: 5, nullable: true }
+        contributor_note: { type: string, maxLength: 4000, nullable: true }
+        assigned_to: { type: string, format: uuid, nullable: true, description: Not allowed for contributors. }
+        confirm_carried_over: { type: boolean }
+    LinkedEvidence:
+      allOf:
+        - type: object
+          required: [id, organization_id, title, doc_type, storage_path, original_filename, mime_type, size_bytes, sha256_hash, evidence_date, expires_at, auditor_status, auditor_note, verified_by, verified_at, linked_by, linked_at, is_expired]
+          properties:
+            id: { type: string, format: uuid }
+            organization_id: { type: string, format: uuid }
+            title: { type: string }
+            doc_type: { type: string }
+            storage_path: { type: string }
+            original_filename: { type: string }
+            mime_type: { type: string }
+            size_bytes: { type: integer }
+            sha256_hash: { type: string }
+            evidence_date: { type: string }
+            expires_at: { type: string }
+            auditor_status: { $ref: "#/components/schemas/AuditorStatus" }
+            auditor_note: { type: string, nullable: true }
+            verified_by: { type: string, format: uuid, nullable: true }
+            verified_at: { type: string, format: date-time, nullable: true }
+            linked_by: { type: string, format: uuid }
+            linked_at: { type: string, format: date-time }
+            is_expired: { type: boolean }
+    WorkspaceControl:
+      allOf:
+        - $ref: "#/components/schemas/Control"
+        - type: object
+          required: [domain_id, domain_code, requirements, controlAssessment, linkedEvidence, openScanFindings]
+          properties:
+            domain_id: { type: string, format: uuid, nullable: true }
+            domain_code: { type: string, nullable: true }
+            requirements:
+              type: array
+              items: { $ref: "#/components/schemas/Requirement" }
+            controlAssessment: { $ref: "#/components/schemas/ControlAssessment" }
+            linkedEvidence:
+              type: array
+              items: { $ref: "#/components/schemas/LinkedEvidence" }
+            openScanFindings:
+              type: array
+              items:
+                type: object
+                additionalProperties: true
+                description: "A scan finding (same fields as ScanFinding, without organization_id)."
+    WorkspaceAssetSnapshot:
+      type: object
+      required: [id, assessment_id, source_asset_id, asset_id, name, asset_type, url, environment, confidentiality, integrity, availability, cia_impact_score, latest_scan_id, latest_scan_score, latest_scan_at, snapshotted_at, snapshot_json]
+      properties:
+        id: { type: string, format: uuid }
+        assessment_id: { type: string, format: uuid }
+        source_asset_id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        name: { type: string }
+        asset_type: { type: string }
+        url: { type: string, nullable: true }
+        environment: { type: string }
+        confidentiality: { type: string }
+        integrity: { type: string }
+        availability: { type: string }
+        cia_impact_score: { type: number }
+        latest_scan_id: { type: string, format: uuid, nullable: true }
+        latest_scan_score: { type: number, nullable: true }
+        latest_scan_at: { type: string, format: date-time, nullable: true }
+        snapshotted_at: { type: string, format: date-time }
+        snapshot_json:
+          type: object
+          additionalProperties: true
+    ReviewRequest:
+      type: object
+      properties:
+        control_reviews:
+          type: array
+          default: []
+          items:
+            type: object
+            required: [control_id, auditor_review_status]
+            properties:
+              control_id: { type: string, format: uuid }
+              auditor_review_status: { type: string, enum: [approved, revision_required] }
+              auditor_comment: { type: string, maxLength: 4000, nullable: true }
+              auditor_override_maturity: { type: number, minimum: 1, maximum: 5, nullable: true }
+              auditor_override_reason: { type: string, maxLength: 4000, nullable: true }
+        request_revision: { type: boolean, default: false }
+    AuditorQueueItem:
+      allOf:
+        - $ref: "#/components/schemas/Assessment"
+        - type: object
+          required: [organization_name, conflicts_count, unverified_count, stale_count]
+          properties:
+            organization_name: { type: string }
+            conflicts_count: { type: integer }
+            unverified_count: { type: integer }
+            stale_count: { type: integer }
+    AssessmentReport:
+      type: object
+      required: [success, assessment, domains, assetSnapshots, openFindings, conflictsAndOverrides, executiveSummary, frozen, poamItems, trackedInEarlierAudits, poamItemsLive, poamGenerationMissing]
+      properties:
+        success: { type: boolean, example: true }
+        assessment: { $ref: "#/components/schemas/Assessment" }
+        domains:
+          type: array
+          items: { $ref: "#/components/schemas/DomainResult" }
+        assetSnapshots:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            description: "Asset as it was at finalization, with `open_findings_count`."
+        openFindings:
+          type: array
+          description: "Open scan findings of the in-scope assets as they stood at finalization."
+          items:
+            allOf:
+              - $ref: "#/components/schemas/ScanFinding"
+              - type: object
+                properties:
+                  asset_name: { type: string }
+        conflictsAndOverrides:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            description: "Controls with an evidence conflict or an auditor override, with the claim, the effective value and the auditor's reason."
+        executiveSummary: { type: string }
+        frozen:
+          type: object
+          required: [findings, executiveSummary]
+          properties:
+            findings: { type: boolean }
+            executiveSummary: { type: boolean }
+        poamItems:
+          type: array
+          items: { $ref: "#/components/schemas/PoamItem" }
+        trackedInEarlierAudits:
+          type: array
+          description: "Items of other audits, in any status, that cover gaps this audit has no item of its own for. One item per gap: an active one first, then the newest."
+          items: { $ref: "#/components/schemas/PoamItem" }
+        poamItemsLive:
+          type: boolean
+          description: "Always true; item status and ownership are read live, not frozen."
+        poamGenerationMissing:
+          type: boolean
+          description: "True when the assessment is finalized but its remediation items were never generated."
+
+    Dashboard:
+      type: object
+      required: [success, assets, scans, assessments, pendingAuditorReviews, poam]
+      properties:
+        success: { type: boolean, example: true }
+        assets:
+          type: object
+          properties:
+            active: { type: integer }
+        scans:
+          type: object
+          properties:
+            assetsWithScan: { type: integer }
+            latestAverageScore: { type: number, nullable: true }
+            recent:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  asset_id: { type: string, format: uuid, nullable: true }
+                  score: { type: number }
+                  scan_profile: { $ref: "#/components/schemas/ScanProfile" }
+                  scanned_at: { type: string, format: date-time }
+                  asset_name: { type: string, nullable: true }
+        assessments:
+          type: object
+          properties:
+            active: { type: integer, description: Draft, submitted and revision_required. }
+            finalized: { type: integer }
+        pendingAuditorReviews: { type: integer }
+        poam:
+          type: object
+          properties:
+            openByPriority:
+              type: object
+              description: "Items that are open, in progress or pending verification."
+              properties:
+                critical: { type: integer }
+                high: { type: integer }
+                medium: { type: integer }
+                low: { type: integer }
+            overdue: { type: integer }
+
+    PoamStatus:
+      type: string
+      enum: [open, in_progress, pending_reverify, remediated, accepted_risk]
+    PoamPriority:
+      type: string
+      enum: [critical, high, medium, low]
+    PoamItem:
+      type: object
+      required: [id, organization_id, assessment_id, control_assessment_id, scan_finding_id, asset_id, title, description, priority, owner_user_id, due_date, status, acceptance_reason, accepted_by, reverified_scan_id, resolution_note, resolved_by, resolved_at, created_at, updated_at, scan_backed, control, asset, finding]
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        assessment_id: { type: string, format: uuid }
+        control_assessment_id: { type: string, format: uuid, nullable: true }
+        scan_finding_id: { type: string, format: uuid, nullable: true }
+        asset_id: { type: string, format: uuid, nullable: true }
+        title: { type: string }
+        description: "{ type: string }"
+        priority: { $ref: "#/components/schemas/PoamPriority" }
+        owner_user_id: { type: string, format: uuid, nullable: true }
+        due_date: { type: string, format: date, nullable: true }
+        status: { $ref: "#/components/schemas/PoamStatus" }
+        acceptance_reason: { type: string, nullable: true }
+        accepted_by: { type: string, format: uuid, nullable: true }
+        reverified_scan_id: { type: string, format: uuid, nullable: true }
+        resolution_note: { type: string, nullable: true }
+        resolved_by: { type: string, format: uuid, nullable: true }
+        resolved_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        scan_backed:
+          type: boolean
+          description: "Created from a scan finding, so it can be re-verified by scan."
+        control:
+          type: object
+          nullable: true
+          properties:
+            id: { type: string, format: uuid }
+            code: { type: string }
+            title: { type: string }
+        asset:
+          type: object
+          nullable: true
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+        finding:
+          type: object
+          nullable: true
+          properties:
+            id: { type: string, format: uuid }
+            finding_type: { type: string }
+            severity: { $ref: "#/components/schemas/PoamPriority" }
+    UpdatePoamRequest:
+      type: object
+      description: "At least one of `owner_user_id`, `due_date`, `status`. No other field is accepted."
+      properties:
+        owner_user_id: { type: string, format: uuid, nullable: true, description: Must be a member of the organization. }
+        due_date: { type: string, format: date, nullable: true }
+        status: { $ref: "#/components/schemas/PoamStatus" }
+        acceptance_reason: { type: string, maxLength: 2000, description: "Only with status accepted_risk; at least 15 characters." }
+        resolution_note: { type: string, maxLength: 2000, description: "Only with status remediated; at least 15 characters." }
