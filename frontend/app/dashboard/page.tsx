@@ -46,27 +46,6 @@ const EMPLOYEE_RANGE_OPTIONS = [
 
 const UPCOMING_MODULES = [
   {
-    title: "Risk Assessments",
-    milestone: "M2",
-    description:
-      "Run role-scoped NIST CSF 2.0 assessments with automated inherent and residual scoring.",
-    icon: ClipboardCheck,
-  },
-  {
-    title: "Evidence Vault",
-    milestone: "M3",
-    description:
-      "Upload, version, and link security artifacts directly to assessment controls.",
-    icon: FileCheck2,
-  },
-  {
-    title: "Auditor Queue",
-    milestone: "M3",
-    description:
-      "Dedicated review workflow for auditors to approve, return, or comment on submissions.",
-    icon: ShieldCheck,
-  },
-  {
     title: "POA&M Tracker",
     milestone: "M4",
     description:
@@ -285,7 +264,73 @@ function DashboardContent() {
                 <span className="text-xs text-gray-500">Available now</span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <Link
+                  href="/assessments"
+                  className="group rounded-2xl border border-[#B19EEF]/35 bg-[#B19EEF]/[0.08] hover:bg-[#B19EEF]/[0.13] p-6 transition-all flex flex-col justify-between gap-4"
+                >
+                  <div>
+                    <div className="w-10 h-10 rounded-xl bg-[#B19EEF]/20 text-[#d3c8fa] flex items-center justify-center mb-4">
+                      <ClipboardCheck className="w-5 h-5" />
+                    </div>
+                    <h3 className="text-base font-semibold text-white mb-1">
+                      Risk Assessments
+                    </h3>
+                    <p className="text-xs text-gray-400 leading-relaxed">
+                      Run unified 6-function NIST CSF 2.0 assessments with live
+                      scan telemetry and evidence gating.
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B19EEF] group-hover:translate-x-0.5 transition-transform">
+                    Open assessments <ArrowRight className="w-3.5 h-3.5" />
+                  </span>
+                </Link>
+
+                <Link
+                  href="/evidence"
+                  className="group rounded-2xl border border-[#B19EEF]/30 bg-[#B19EEF]/[0.06] hover:bg-[#B19EEF]/[0.11] p-6 transition-all flex flex-col justify-between gap-4"
+                >
+                  <div>
+                    <div className="w-10 h-10 rounded-xl bg-[#B19EEF]/20 text-[#d3c8fa] flex items-center justify-center mb-4">
+                      <FileCheck2 className="w-5 h-5" />
+                    </div>
+                    <h3 className="text-base font-semibold text-white mb-1">
+                      Evidence Vault
+                    </h3>
+                    <p className="text-xs text-gray-400 leading-relaxed">
+                      Upload SHA-256 verified artifacts, manage expiries, and
+                      link evidence across controls.
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B19EEF] group-hover:translate-x-0.5 transition-transform">
+                    Open vault <ArrowRight className="w-3.5 h-3.5" />
+                  </span>
+                </Link>
+
+                {(role === "auditor" ||
+                  orgs.some((o) => o.role === "auditor")) && (
+                  <Link
+                    href="/auditor"
+                    className="group rounded-2xl border border-amber-500/30 bg-amber-500/[0.06] hover:bg-amber-500/[0.11] p-6 transition-all flex flex-col justify-between gap-4"
+                  >
+                    <div>
+                      <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center mb-4">
+                        <ShieldCheck className="w-5 h-5" />
+                      </div>
+                      <h3 className="text-base font-semibold text-white mb-1">
+                        Auditor Queue
+                      </h3>
+                      <p className="text-xs text-gray-400 leading-relaxed">
+                        Review submitted assessments, verify evidence, resolve
+                        conflicts, and finalize audits.
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300 group-hover:translate-x-0.5 transition-transform">
+                      Open queue <ArrowRight className="w-3.5 h-3.5" />
+                    </span>
+                  </Link>
+                )}
+
                 <Link
                   href="/assets"
                   className="group rounded-2xl border border-[#B19EEF]/30 bg-[#B19EEF]/[0.06] hover:bg-[#B19EEF]/[0.11] p-6 transition-all flex flex-col justify-between gap-4"

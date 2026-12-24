@@ -551,3 +551,464 @@ export const orgApi = {
       }
     ),
 };
+
+/* =====================================================
+   M3 — Evidence Vault, Frameworks, Assessments, Auditor
+===================================================== */
+
+export type EvidenceDocType =
+  | "policy"
+  | "screenshot"
+  | "log"
+  | "report"
+  | "config_export";
+
+export type AuditorStatus = "pending" | "verified" | "rejected";
+
+export interface EvidenceArtifact {
+  id: string;
+  organization_id: string;
+  title: string;
+  doc_type: EvidenceDocType;
+  storage_path: string;
+  original_filename: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256_hash: string;
+  evidence_date: string;
+  expires_at: string;
+  auditor_status: AuditorStatus;
+  auditor_note: string | null;
+  verified_by: string | null;
+  verified_at: string | null;
+  uploaded_by: string;
+  created_at: string;
+  linked_control_count?: number;
+  is_expired?: boolean;
+}
+
+export interface EvidenceDownloadResponse {
+  success: boolean;
+  downloadUrl: string;
+  expiresInSeconds: number;
+  filename: string;
+}
+
+export interface VerifyEvidencePayload {
+  auditor_status: "verified" | "rejected";
+  auditor_note?: string;
+}
+
+export const evidenceApi = {
+  list: (orgId: string) =>
+    apiFetch<{ success: boolean; evidence: EvidenceArtifact[] }>(
+      `/orgs/${encodeURIComponent(orgId)}/evidence`,
+      { method: "GET" }
+    ),
+
+  upload: (orgId: string, formData: FormData) =>
+    apiFetch<{ success: boolean; evidence: EvidenceArtifact }>(
+      `/orgs/${encodeURIComponent(orgId)}/evidence`,
+      {
+        method: "POST",
+        body: formData,
+      }
+    ),
+
+  download: (orgId: string, evidenceId: string) =>
+    apiFetch<EvidenceDownloadResponse>(
+      `/orgs/${encodeURIComponent(orgId)}/evidence/${encodeURIComponent(evidenceId)}/download`,
+      { method: "GET" }
+    ),
+
+  verify: (
+    orgId: string,
+    evidenceId: string,
+    payload: VerifyEvidencePayload
+  ) =>
+    apiFetch<{ success: boolean; evidence: EvidenceArtifact }>(
+      `/orgs/${encodeURIComponent(orgId)}/evidence/${encodeURIComponent(evidenceId)}/verify`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  remove: (orgId: string, evidenceId: string) =>
+    apiFetch<{ success: boolean }>(
+      `/orgs/${encodeURIComponent(orgId)}/evidence/${encodeURIComponent(evidenceId)}`,
+      { method: "DELETE" }
+    ),
+};
+
+export interface Framework {
+  id: string;
+  code: string;
+  name: string;
+  version: string;
+  is_active: boolean;
+}
+
+export interface FrameworkDomain {
+  id: string;
+  framework_id: string;
+  code: string;
+  name: string;
+  sort_order: number;
+}
+
+export interface FrameworkRequirement {
+  id: string;
+  code: string;
+  title: string;
+  description: string | null;
+  domain_id: string;
+  domain_code: string;
+}
+
+export const frameworkApi = {
+  list: () =>
+    apiFetch<{ success: boolean; frameworks: Framework[] }>("/frameworks", {
+      method: "GET",
+    }),
+};
+
+export type AssessmentStatus =
+  | "draft"
+  | "submitted"
+  | "revision_required"
+  | "finalized";
+
+export type VerificationFlag =
+  | "UNVERIFIED_CLAIM"
+  | "EVIDENCE_CONFLICT"
+  | "STALE_EVIDENCE";
+
+export type RiskTier = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+
+export type AuditorReviewStatus =
+  | "pending"
+  | "approved"
+  | "revision_required";
+
+export interface AssessmentSummary {
+  id: string;
+  organization_id: string;
+  framework_id?: string;
+  framework_code?: string | null;
+  title: string;
+  status: AssessmentStatus;
+  period_start: string;
+  period_end: string;
+  target_maturity_default: number;
+  scoping_answers_json?: Record<string, boolean> | null;
+  overall_maturity: number | null;
+  overall_residual_risk: number | null;
+  overall_risk_tier: RiskTier | null;
+  auditor_summary?: string | null;
+  submitted_at?: string | null;
+  submitted_by?: string | null;
+  finalized_at?: string | null;
+  finalized_by?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface AssessmentDomainResult {
+  id?: string;
+  assessment_id?: string;
+  domain_id: string;
+  domain_code: string;
+  domain_name?: string;
+  sort_order?: number;
+  avg_claimed_maturity: number | null;
+  avg_effective_maturity: number | null;
+  avg_target_maturity: number | null;
+  maturity_gap: number | null;
+  avg_residual_risk: number | null;
+  open_conflicts_count: number;
+  unverified_count: number;
+}
+
+export interface AssessmentAssetSnapshot {
+  id?: string;
+  assessment_id?: string;
+  asset_id: string;
+  asset_name?: string;
+  name?: string;
+  asset_type: AssetType;
+  url?: string | null;
+  environment?: AssetEnvironment | null;
+  confidentiality?: CiaLevel | null;
+  integrity?: CiaLevel | null;
+  availability?: CiaLevel | null;
+  cia_impact_score: number;
+  is_high_cia?: boolean;
+  latest_scan_id?: string | null;
+  latest_scan_score?: number | null;
+  latest_scan_at?: string | null;
+  open_findings_count?: number;
+}
+
+export interface LinkedControlEvidence {
+  id: string;
+  title: string;
+  doc_type: EvidenceDocType;
+  original_filename: string;
+  sha256_hash: string;
+  evidence_date: string;
+  expires_at: string;
+  auditor_status: AuditorStatus;
+  auditor_note: string | null;
+  is_expired?: boolean;
+}
+
+export interface ControlAssessmentRecord {
+  id: string;
+  assessment_id: string;
+  organization_id: string;
+  control_id: string;
+  is_applicable: boolean;
+  na_justification: string | null;
+  target_maturity: number;
+  claimed_maturity: number | null;
+  effective_maturity: number | null;
+  inherent_impact: number | null;
+  inherent_likelihood: number | null;
+  inherent_score: number | null;
+  residual_score: number | null;
+  risk_tier?: RiskTier | null;
+  flags_json: VerificationFlag[];
+  contributor_note: string | null;
+  assigned_to: string | null;
+  last_edited_by?: string | null;
+  auditor_review_status: AuditorReviewStatus;
+  auditor_comment: string | null;
+  auditor_override_maturity: number | null;
+  auditor_override_reason: string | null;
+  evidence_snapshot_json?: unknown;
+  updated_at?: string;
+}
+
+export interface AssessmentControlItem {
+  id: string;
+  control_id?: string;
+  code: string;
+  title: string;
+  plain_question: string;
+  audience_tag: AudienceTag;
+  applicable_asset_types: string[];
+  scoping_tags: string[];
+  rubric_json: Record<string, string>;
+  weight: number;
+  default_target_maturity?: number;
+  domain_id?: string | null;
+  domain_code: string;
+  requirements: FrameworkRequirement[];
+  controlAssessment: ControlAssessmentRecord;
+  linkedEvidence: LinkedControlEvidence[];
+  openScanFindings: ScanFinding[];
+  // Optional flattened aliases if backend returns them inline
+  is_applicable?: boolean;
+  na_justification?: string | null;
+  target_maturity?: number;
+  claimed_maturity?: number | null;
+  effective_maturity?: number | null;
+  inherent_impact?: number | null;
+  inherent_likelihood?: number | null;
+  inherent_score?: number | null;
+  residual_score?: number | null;
+  flags_json?: VerificationFlag[];
+  contributor_note?: string | null;
+  assigned_to?: string | null;
+  auditor_review_status?: AuditorReviewStatus;
+  auditor_comment?: string | null;
+  auditor_override_maturity?: number | null;
+  auditor_override_reason?: string | null;
+}
+
+export interface CreateAssessmentPayload {
+  title: string;
+  framework_code?: string;
+  period_start: string;
+  period_end: string;
+  target_maturity_default?: number;
+  asset_ids?: string[];
+}
+
+export interface ScopingPayload {
+  scoping_answers?: Record<string, boolean>;
+  asset_ids?: string[];
+}
+
+export interface SaveControlPayload {
+  is_applicable?: boolean;
+  na_justification?: string | null;
+  target_maturity?: number;
+  claimed_maturity?: number | null;
+  inherent_likelihood?: number;
+  contributor_note?: string | null;
+  assigned_to?: string | null;
+}
+
+export interface ControlReviewInput {
+  control_id: string;
+  auditor_review_status: "approved" | "revision_required";
+  auditor_comment?: string;
+  auditor_override_maturity?: number | null;
+  auditor_override_reason?: string | null;
+}
+
+export interface AuditorQueueItem {
+  id: string;
+  assessment_id?: string;
+  organization_id: string;
+  organization_name: string;
+  title: string;
+  status: AssessmentStatus;
+  period_start: string;
+  period_end: string;
+  submitted_at: string | null;
+  overall_maturity: number | null;
+  overall_risk_tier: RiskTier | null;
+  conflicts_count: number;
+  unverified_count: number;
+  stale_count: number;
+}
+
+export const assessmentApi = {
+  list: (orgId: string) =>
+    apiFetch<{ success: boolean; assessments: AssessmentSummary[] }>(
+      `/orgs/${encodeURIComponent(orgId)}/assessments`,
+      { method: "GET" }
+    ),
+
+  create: (orgId: string, payload: CreateAssessmentPayload) =>
+    apiFetch<{ success: boolean; assessment: AssessmentSummary }>(
+      `/orgs/${encodeURIComponent(orgId)}/assessments`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  get: (orgId: string, assessmentId: string) =>
+    apiFetch<{
+      success: boolean;
+      assessment: AssessmentSummary;
+      domains: AssessmentDomainResult[];
+      controls: AssessmentControlItem[];
+      assetSnapshots: AssessmentAssetSnapshot[];
+    }>(
+      `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}`,
+      { method: "GET" }
+    ),
+
+  updateScoping: (
+    orgId: string,
+    assessmentId: string,
+    payload: ScopingPayload
+  ) =>
+    apiFetch<{ success: boolean; assessment: AssessmentSummary }>(
+      `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}/scoping`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  saveControl: (
+    orgId: string,
+    assessmentId: string,
+    controlId: string,
+    payload: SaveControlPayload
+  ) =>
+    apiFetch<{
+      success: boolean;
+      controlAssessment: ControlAssessmentRecord;
+    }>(
+      `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}/controls/${encodeURIComponent(controlId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  linkEvidence: (
+    orgId: string,
+    assessmentId: string,
+    controlId: string,
+    evidenceId: string
+  ) =>
+    apiFetch<{
+      success: boolean;
+      controlAssessment: ControlAssessmentRecord;
+    }>(
+      `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}/controls/${encodeURIComponent(controlId)}/evidence`,
+      {
+        method: "POST",
+        body: JSON.stringify({ evidence_id: evidenceId }),
+      }
+    ),
+
+  unlinkEvidence: (
+    orgId: string,
+    assessmentId: string,
+    controlId: string,
+    evidenceId: string
+  ) =>
+    apiFetch<{
+      success: boolean;
+      controlAssessment: ControlAssessmentRecord;
+    }>(
+      `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}/controls/${encodeURIComponent(controlId)}/evidence/${encodeURIComponent(evidenceId)}`,
+      { method: "DELETE" }
+    ),
+
+  submit: (orgId: string, assessmentId: string) =>
+    apiFetch<{ success: boolean; assessment: AssessmentSummary }>(
+      `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}/submit`,
+      { method: "POST" }
+    ),
+
+  review: (
+    orgId: string,
+    assessmentId: string,
+    payload: {
+      control_reviews: ControlReviewInput[];
+      request_revision?: boolean;
+    }
+  ) =>
+    apiFetch<{ success: boolean; assessment: AssessmentSummary }>(
+      `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}/review`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  finalize: (
+    orgId: string,
+    assessmentId: string,
+    payload: { auditor_summary: string }
+  ) =>
+    apiFetch<{
+      success: boolean;
+      assessment: AssessmentSummary;
+      domains: AssessmentDomainResult[];
+    }>(
+      `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}/finalize`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+};
+
+export const auditorApi = {
+  queue: () =>
+    apiFetch<{ success: boolean; queue: AuditorQueueItem[] }>(
+      "/auditor/queue",
+      { method: "GET" }
+    ),
+};

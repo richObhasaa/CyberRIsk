@@ -91,6 +91,31 @@ export default function Navbar({ mode }: NavbarProps) {
               Assets
             </Link>
           )}
+          {isAuthenticated && (
+            <Link
+              href="/assessments"
+              className="text-sm font-medium text-gray-300 hover:text-white transition-colors"
+            >
+              Assessments
+            </Link>
+          )}
+          {isAuthenticated && (
+            <Link
+              href="/evidence"
+              className="text-sm font-medium text-gray-300 hover:text-white transition-colors"
+            >
+              Evidence
+            </Link>
+          )}
+          {isAuthenticated &&
+            (role === "auditor" || orgs.some((o) => o.role === "auditor")) && (
+              <Link
+                href="/auditor"
+                className="text-sm font-medium text-amber-300 hover:text-amber-200 transition-colors"
+              >
+                Auditor Queue
+              </Link>
+            )}
           <Link
             href="/check-url"
             className="text-sm font-medium text-gray-300 hover:text-white transition-colors"

@@ -1,0 +1,750 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  FileBarChart2,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+} from "lucide-react";
+import ProtectedRoute from "../../components/ProtectedRoute";
+import { useOrg } from "../../context/OrgContext";
+import {
+  ApiError,
+  assessmentApi,
+  assetApi,
+  type AssessmentAssetSnapshot,
+  type AssessmentControlItem,
+  type AssessmentDomainResult,
+  type AssessmentStatus,
+  type AssessmentSummary,
+  type OrgAsset,
+  type SaveControlPayload,
+} from "../../lib/apiClient";
+import ControlCard, { type ControlSaveView } from "./components/ControlCard";
+import EvidencePickerDrawer from "./components/EvidencePickerDrawer";
+import ScopingPanel from "./components/ScopingPanel";
+
+const DOMAIN_META: Array<{ code: string; name: string }> = [
+  { code: "GV", name: "Govern" },
+  { code: "ID", name: "Identify" },
+  { code: "PR", name: "Protect" },
+  { code: "DE", name: "Detect" },
+  { code: "RS", name: "Respond" },
+  { code: "RC", name: "Recover" },
+];
+
+const STATUS_BADGE: Record<AssessmentStatus, { label: string; cls: string }> = {
+  draft: {
+    label: "Draft",
+    cls: "border-white/20 bg-white/[0.06] text-gray-200",
+  },
+  submitted: {
+    label: "Submitted",
+    cls: "border-sky-500/35 bg-sky-500/15 text-sky-300",
+  },
+  revision_required: {
+    label: "Revision Required",
+    cls: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+  },
+  finalized: {
+    label: "Finalized",
+    cls: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+  },
+};
+
+type RoleFilter = "all" | "mine" | "technical" | "governance" | "business";
+
+function isControlAnswered(c: AssessmentControlItem): boolean {
+  const ca = c.controlAssessment;
+  if (!ca.is_applicable) {
+    return Boolean((ca.na_justification ?? "").trim().length > 0);
+  }
+  return ca.claimed_maturity !== null && ca.claimed_maturity !== undefined;
+}
+
+interface SaveEntry {
+  orgId: string;
+  assessmentId: string;
+  controlId: string;
+  code: string;
+  payload: SaveControlPayload;
+  rev: number;
+  savedRev: number;
+  inFlight: boolean;
+  error: string | null;
+  reported: string | null;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+function saveKey(orgId: string, assessmentId: string, controlId: string) {
+  return `${orgId}:${assessmentId}:${controlId}`;
+}
+
+function WorkspaceContent() {
+  const params = useParams<{ id: string }>();
+  const assessmentId = Array.isArray(params?.id) ? params.id[0] : params?.id ?? "";
+  const { user, activeOrg, role } = useOrg();
+
+  const isLeadOrAdmin = role === "org_admin" || role === "security_lead";
+  const canEditRole =
+    role === "org_admin" || role === "security_lead" || role === "contributor";
+
+  const [assessment, setAssessment] = useState<AssessmentSummary | null>(null);
+  const [domains, setDomains] = useState<AssessmentDomainResult[]>([]);
+  const [controls, setControls] = useState<AssessmentControlItem[]>([]);
+  const [assetSnapshots, setAssetSnapshots] = useState<AssessmentAssetSnapshot[]>([]);
+  const [activeAssets, setActiveAssets] = useState<OrgAsset[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [selectedDomain, setSelectedDomain] = useState<string>("GV");
+  const [roleFilter, setRoleFilter] = useState<RoleFilter>("all");
+  const [submitting, setSubmitting] = useState(false);
+
+  // Evidence picker drawer target
+  const [pickerControlId, setPickerControlId] = useState<string | null>(null);
+
+  // Autosave queue (truth lives in the ref; saveView mirrors it for rendering)
+  const queueRef = useRef(new Map<string, SaveEntry>());
+  const scopeRef = useRef({ orgId: "", assessmentId: "" });
+  const visibleRef = useRef(new Set<string>());
+  const [saveView, setSaveView] = useState<Record<string, ControlSaveView>>({});
+
+  const loadWorkspace = useCallback(async () => {
+    if (!activeOrg?.id || !assessmentId) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [res, assetsRes] = await Promise.all([
+        assessmentApi.get(activeOrg.id, assessmentId),
+        assetApi.list(activeOrg.id, "active").catch(() => ({
+          success: true,
+          assets: [] as OrgAsset[],
+        })),
+      ]);
+      setAssessment(res.assessment);
+      setDomains(Array.isArray(res.domains) ? res.domains : []);
+      setControls(Array.isArray(res.controls) ? res.controls : []);
+      setAssetSnapshots(
+        Array.isArray(res.assetSnapshots) ? res.assetSnapshots : []
+      );
+      setActiveAssets(Array.isArray(assetsRes.assets) ? assetsRes.assets : []);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? `${err.code}: ${err.message}`
+          : err instanceof Error
+            ? err.message
+            : "Failed to load assessment workspace."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [activeOrg?.id, assessmentId]);
+
+  useEffect(() => {
+    void loadWorkspace();
+  }, [loadWorkspace]);
+
+  const orderedDomains = useMemo(() => {
+    return DOMAIN_META.map((meta) => {
+      const domainRows = controls.filter((c) => c.domain_code === meta.code);
+      const answered = domainRows.filter(isControlAnswered).length;
+      const conflicts = domainRows.filter((c) =>
+        (c.controlAssessment.flags_json ?? []).includes("EVIDENCE_CONFLICT")
+      ).length;
+      const unverified = domainRows.filter((c) =>
+        (c.controlAssessment.flags_json ?? []).includes("UNVERIFIED_CLAIM")
+      ).length;
+      const result = domains.find((d) => d.domain_code === meta.code);
+      return {
+        ...meta,
+        name: result?.domain_name ?? meta.name,
+        total: domainRows.length,
+        answered,
+        conflicts,
+        unverified,
+      };
+    });
+  }, [controls, domains]);
+
+  const filteredControls = useMemo(() => {
+    return controls.filter((c) => {
+      if (selectedDomain && c.domain_code !== selectedDomain) return false;
+      if (roleFilter === "mine") {
+        return (
+          c.controlAssessment.assigned_to === user?.id ||
+          (activeOrg?.audience_tag != null &&
+            c.audience_tag === activeOrg.audience_tag)
+        );
+      }
+      if (
+        roleFilter === "technical" ||
+        roleFilter === "governance" ||
+        roleFilter === "business"
+      ) {
+        return c.audience_tag === roleFilter;
+      }
+      return true;
+    });
+  }, [controls, selectedDomain, roleFilter, user?.id, activeOrg?.audience_tag]);
+
+  const allAnswered = useMemo(() => {
+    if (controls.length === 0) return false;
+    return controls.every(isControlAnswered);
+  }, [controls]);
+
+  const totalAnswered = useMemo(
+    () => controls.filter(isControlAnswered).length,
+    [controls]
+  );
+
+  const unsavedCount = Object.values(saveView).filter(
+    (v) =>
+      v.orgId === activeOrg?.id &&
+      v.assessmentId === assessmentId &&
+      v.phase !== "saved"
+  ).length;
+
+  const canSubmit =
+    isLeadOrAdmin &&
+    assessment != null &&
+    (assessment.status === "draft" ||
+      assessment.status === "revision_required") &&
+    allAnswered &&
+    unsavedCount === 0;
+
+  const canEditScoping =
+    isLeadOrAdmin && assessment?.status === "draft";
+
+  async function handleSaveScoping(payload: {
+    scoping_answers: Record<string, boolean>;
+    asset_ids: string[];
+  }) {
+    if (!activeOrg?.id || !assessmentId) return;
+    await assessmentApi.updateScoping(activeOrg.id, assessmentId, payload);
+    await loadWorkspace();
+  }
+
+  const publishSave = useCallback((e: SaveEntry) => {
+    const phase: ControlSaveView["phase"] = e.error
+      ? "failed"
+      : e.inFlight
+        ? "saving"
+        : e.rev > e.savedRev
+          ? "pending"
+          : "saved";
+    setSaveView((prev) => ({
+      ...prev,
+      [saveKey(e.orgId, e.assessmentId, e.controlId)]: {
+        orgId: e.orgId,
+        assessmentId: e.assessmentId,
+        phase,
+        error: e.error,
+        payload: e.payload,
+      },
+    }));
+  }, []);
+
+  // One request in flight per control; edits made meanwhile coalesce into the next send
+  const runSave = useCallback(
+    async (e: SaveEntry) => {
+      if (e.inFlight) return;
+      e.inFlight = true;
+      try {
+        while (e.rev > e.savedRev) {
+          const sentRev = e.rev;
+          const sending = e.payload;
+          e.error = null;
+          publishSave(e);
+          try {
+            const res = await assessmentApi.saveControl(
+              e.orgId,
+              e.assessmentId,
+              e.controlId,
+              sending
+            );
+            e.savedRev = sentRev;
+            if (e.reported) {
+              const reported = e.reported;
+              e.reported = null;
+              setError((cur) => (cur === reported ? null : cur));
+            }
+            const scope = scopeRef.current;
+            if (scope.orgId === e.orgId && scope.assessmentId === e.assessmentId) {
+              setControls((prev) =>
+                prev.map((c) =>
+                  c.id === e.controlId
+                    ? { ...c, controlAssessment: res.controlAssessment }
+                    : c
+                )
+              );
+            }
+          } catch (err) {
+            // A newer edit supersedes the failed one and is sent next
+            if (e.rev !== sentRev) continue;
+            e.error =
+              err instanceof ApiError
+                ? `${err.code}: ${err.message}`
+                : "Failed to auto-save control.";
+            const scope = scopeRef.current;
+            if (
+              !visibleRef.current.has(e.controlId) &&
+              scope.orgId === e.orgId &&
+              scope.assessmentId === e.assessmentId
+            ) {
+              e.reported = `Could not save ${e.code}: ${e.error}`;
+              setError(e.reported);
+            }
+            return;
+          }
+        }
+      } finally {
+        e.inFlight = false;
+        publishSave(e);
+      }
+    },
+    [publishSave]
+  );
+
+  const flushEntry = useCallback(
+    (e: SaveEntry) => {
+      if (e.timer) {
+        clearTimeout(e.timer);
+        e.timer = null;
+      }
+      if (!e.error && e.rev > e.savedRev) void runSave(e);
+    },
+    [runSave]
+  );
+
+  const handleFlushControl = useCallback(
+    (controlId: string) => {
+      for (const e of queueRef.current.values()) {
+        if (e.controlId === controlId) flushEntry(e);
+      }
+    },
+    [flushEntry]
+  );
+
+  function handleEditControl(controlId: string, payload: SaveControlPayload) {
+    if (!assessment) return;
+    const key = saveKey(assessment.organization_id, assessment.id, controlId);
+    const entry: SaveEntry = queueRef.current.get(key) ?? {
+      orgId: assessment.organization_id,
+      assessmentId: assessment.id,
+      controlId,
+      code: controls.find((c) => c.id === controlId)?.code ?? controlId,
+      payload,
+      rev: 0,
+      savedRev: 0,
+      inFlight: false,
+      error: null,
+      reported: null,
+      timer: null,
+    };
+    queueRef.current.set(key, entry);
+    entry.payload = payload;
+    entry.rev += 1;
+    entry.error = null;
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      void runSave(entry);
+    }, 500);
+    publishSave(entry);
+  }
+
+  function handleRetryControl(controlId: string) {
+    if (!assessment) return;
+    const e = queueRef.current.get(
+      saveKey(assessment.organization_id, assessment.id, controlId)
+    );
+    if (!e) return;
+    e.error = null;
+    void runSave(e);
+  }
+
+  // Switching assessment/org or leaving sends queued edits to the assessment they were made for
+  useEffect(() => {
+    scopeRef.current = { orgId: activeOrg?.id ?? "", assessmentId };
+    const queue = queueRef.current;
+    return () => {
+      for (const e of queue.values()) flushEntry(e);
+    };
+  }, [activeOrg?.id, assessmentId, flushEntry]);
+
+  useEffect(() => {
+    visibleRef.current = new Set(filteredControls.map((c) => c.id));
+  }, [filteredControls]);
+
+  async function handleLinkEvidence(controlId: string, evidenceId: string) {
+    if (!activeOrg?.id || !assessmentId) return;
+    await assessmentApi.linkEvidence(
+      activeOrg.id,
+      assessmentId,
+      controlId,
+      evidenceId
+    );
+    await loadWorkspace();
+  }
+
+  async function handleUnlinkEvidence(controlId: string, evidenceId: string) {
+    if (!activeOrg?.id || !assessmentId) return;
+    await assessmentApi.unlinkEvidence(
+      activeOrg.id,
+      assessmentId,
+      controlId,
+      evidenceId
+    );
+    await loadWorkspace();
+  }
+
+  async function handleSubmitForReview() {
+    if (!activeOrg?.id || !assessmentId || unsavedCount > 0) return;
+    setError(null);
+    setNotice(null);
+    setSubmitting(true);
+    try {
+      const res = await assessmentApi.submit(activeOrg.id, assessmentId);
+      setAssessment(res.assessment);
+      setNotice(
+        "Assessment submitted for independent auditor review. Asset snapshots are now frozen."
+      );
+      await loadWorkspace();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? `${err.code}: ${err.message}`
+          : "Failed to submit assessment."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const pickerControl = useMemo(
+    () => controls.find((c) => c.id === pickerControlId) ?? null,
+    [controls, pickerControlId]
+  );
+
+  const st = assessment ? STATUS_BADGE[assessment.status] : null;
+
+  return (
+    <div className="min-h-screen w-full bg-[#020403] text-white pt-24 pb-20 px-4 sm:px-6 lg:px-8">
+      <div className="max-w-[1400px] mx-auto space-y-5">
+        {/* Top Bar */}
+        <header className="rounded-2xl border border-white/10 bg-[#0a0d14]/85 backdrop-blur-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                href="/assessments"
+                className="inline-flex items-center gap-1 text-xs text-gray-400 hover:text-white transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Assessments
+              </Link>
+              {st && (
+                <span
+                  className={`inline-flex rounded-full border px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${st.cls}`}
+                >
+                  {st.label}
+                </span>
+              )}
+              {assessment?.overall_risk_tier && (
+                <span className="inline-flex rounded-full border border-[#B19EEF]/35 bg-[#B19EEF]/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#d3c8fa]">
+                  {assessment.overall_risk_tier}
+                </span>
+              )}
+            </div>
+
+            <h1 className="text-2xl font-bold text-white truncate">
+              {assessment?.title ?? "Assessment Workspace"}
+            </h1>
+            {assessment && (
+              <p className="text-xs text-gray-400 font-mono">
+                {assessment.period_start} → {assessment.period_end} · Answered{" "}
+                <span className="text-white font-semibold">
+                  {totalAnswered}/{controls.length}
+                </span>{" "}
+                controls
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void loadWorkspace()}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2 text-xs font-medium text-gray-200 hover:bg-white/[0.08] cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`}
+              />
+              Refresh
+            </button>
+
+            {role === "auditor" &&
+              assessment?.status === "submitted" &&
+              activeOrg && (
+                <Link
+                  href={`/auditor/${encodeURIComponent(assessment.id)}?orgId=${encodeURIComponent(activeOrg.id)}`}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  Open in Auditor Review
+                </Link>
+              )}
+
+            {assessment?.status === "finalized" && (
+              <Link
+                href={`/assessments/${encodeURIComponent(assessment.id)}/report`}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25"
+              >
+                <FileBarChart2 className="w-4 h-4" />
+                View Final Report
+              </Link>
+            )}
+
+            {isLeadOrAdmin &&
+              assessment &&
+              (assessment.status === "draft" ||
+                assessment.status === "revision_required") && (
+                <button
+                  type="button"
+                  onClick={() => void handleSubmitForReview()}
+                  disabled={!canSubmit || submitting}
+                  title={
+                    unsavedCount > 0
+                      ? "Wait for pending saves to finish"
+                      : allAnswered
+                        ? "Submit assessment for independent auditor review"
+                        : "Answer all applicable controls (and justify N/A controls) before submitting"
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white text-black px-4 py-2 text-xs font-semibold hover:bg-gray-200 disabled:opacity-40 cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {submitting
+                    ? "Submitting..."
+                    : "Submit for Auditor Review"}
+                </button>
+              )}
+
+            {unsavedCount > 0 && (
+              <span className="text-[11px] text-amber-300">
+                {unsavedCount} control{unsavedCount === 1 ? "" : "s"} with
+                unsaved or failed saves
+              </span>
+            )}
+          </div>
+        </header>
+
+        {error && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-200"
+          >
+            <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {notice && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <span>{notice}</span>
+          </div>
+        )}
+
+        {loading && !assessment ? (
+          <div className="rounded-2xl border border-white/10 bg-[#0a0d14]/80 p-16 text-center text-sm text-gray-400">
+            Loading 6-function NIST CSF 2.0 workspace...
+          </div>
+        ) : !assessment ? (
+          <div className="rounded-2xl border border-white/10 bg-[#0a0d14]/80 p-16 text-center text-sm text-gray-400">
+            Assessment not found or you do not have access in this organization.
+          </div>
+        ) : (
+          <>
+            {/* Collapsible Scoping Panel */}
+            {activeOrg && (
+              <ScopingPanel
+                orgId={activeOrg.id}
+                assessmentId={assessment.id}
+                scopingAnswers={assessment.scoping_answers_json ?? {}}
+                activeAssets={activeAssets}
+                assetSnapshots={assetSnapshots}
+                canEdit={canEditScoping}
+                readOnlyReason={
+                  assessment.status !== "draft"
+                    ? `Assessment is ${assessment.status.replace("_", " ")}`
+                    : !isLeadOrAdmin
+                      ? "Admin or Security Lead only"
+                      : null
+                }
+                onSaveScoping={handleSaveScoping}
+                onScansComplete={loadWorkspace}
+              />
+            )}
+
+            {/* Main 2-column Layout: Left 6-Function Sidebar + Right Control Cards */}
+            <div className="grid grid-cols-1 lg:grid-cols-[290px_1fr] gap-5 items-start">
+              {/* Left Sidebar */}
+              <aside className="rounded-2xl border border-white/10 bg-[#0a0d14]/85 p-4 space-y-4 lg:sticky lg:top-24">
+                <div className="space-y-1.5">
+                  <h2 className="text-[11px] font-semibold uppercase tracking-widest text-gray-400 px-1">
+                    NIST CSF 2.0 Functions
+                  </h2>
+                  <div className="space-y-1.5">
+                    {orderedDomains.map((d) => {
+                      const active = selectedDomain === d.code;
+                      return (
+                        <button
+                          key={d.code}
+                          type="button"
+                          onClick={() => setSelectedDomain(d.code)}
+                          className={`w-full rounded-xl border px-3 py-2.5 text-left transition-all cursor-pointer ${
+                            active
+                              ? "border-[#B19EEF]/60 bg-[#B19EEF]/18 text-white"
+                              : "border-white/[0.06] bg-white/[0.02] text-gray-300 hover:border-white/20"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="rounded-md bg-white/[0.08] px-1.5 py-0.5 text-[10px] font-mono font-bold text-[#d3c8fa]">
+                                {d.code}
+                              </span>
+                              <span className="text-xs font-semibold truncate">
+                                {d.name}
+                              </span>
+                            </div>
+                            <span className="text-[11px] font-mono text-gray-400 shrink-0">
+                              {d.answered}/{d.total}
+                            </span>
+                          </div>
+
+                          {(d.conflicts > 0 || d.unverified > 0) && (
+                            <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+                              {d.conflicts > 0 && (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/15 px-1.5 py-0.2 text-[9px] font-semibold text-red-300">
+                                  <AlertTriangle className="w-2.5 h-2.5" />
+                                  {d.conflicts} conflict
+                                </span>
+                              )}
+                              {d.unverified > 0 && (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.2 text-[9px] font-semibold text-amber-300">
+                                  {d.unverified} unverified
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Role / Audience Filter Pills */}
+                <div className="space-y-2 pt-3 border-t border-white/[0.08]">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-widest text-gray-400 px-1">
+                    Filter Controls
+                  </h3>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        ["all", "All"],
+                        ["mine", "My Assigned"],
+                        ["technical", "Technical"],
+                        ["governance", "Governance"],
+                        ["business", "Business"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setRoleFilter(key)}
+                        className={`rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                          roleFilter === key
+                            ? "border-[#B19EEF]/60 bg-[#B19EEF]/20 text-white"
+                            : "border-white/10 bg-white/[0.02] text-gray-400 hover:text-white"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </aside>
+
+              {/* Main Control Panel */}
+              <main className="space-y-4 min-w-0">
+                {filteredControls.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-white/15 bg-[#0a0d14]/60 p-12 text-center text-sm text-gray-400">
+                    No controls match the selected function and role filter.
+                  </div>
+                ) : (
+                  filteredControls.map((item) => (
+                    <ControlCard
+                      key={item.id}
+                      orgId={activeOrg?.id ?? ""}
+                      assessmentStatus={assessment.status}
+                      item={item}
+                      canEditRole={canEditRole}
+                      save={
+                        saveView[
+                          saveKey(assessment.organization_id, assessment.id, item.id)
+                        ]
+                      }
+                      onEdit={handleEditControl}
+                      onFlush={handleFlushControl}
+                      onRetry={handleRetryControl}
+                      onOpenEvidencePicker={(ctrl) => setPickerControlId(ctrl.id)}
+                      onUnlinkEvidence={handleUnlinkEvidence}
+                    />
+                  ))
+                )}
+              </main>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Evidence Picker Drawer */}
+      {pickerControl && activeOrg && (
+        <EvidencePickerDrawer
+          open={Boolean(pickerControl)}
+          orgId={activeOrg.id}
+          controlCode={pickerControl.code}
+          controlTitle={pickerControl.title}
+          linkedEvidenceIds={(pickerControl.linkedEvidence ?? []).map(
+            (e) => e.id
+          )}
+          onClose={() => setPickerControlId(null)}
+          onLink={(evidenceId) =>
+            handleLinkEvidence(pickerControl.id, evidenceId)
+          }
+          onUnlink={(evidenceId) =>
+            handleUnlinkEvidence(pickerControl.id, evidenceId)
+          }
+        />
+      )}
+    </div>
+  );
+}
+
+export default function AssessmentWorkspacePage() {
+  return (
+    <ProtectedRoute>
+      <WorkspaceContent />
+    </ProtectedRoute>
+  );
+}
