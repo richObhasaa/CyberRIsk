@@ -13,6 +13,8 @@ import frameworkRouter from "./modules/frameworks/framework.routes";
 import domainRouter from "./modules/organizations/domain.routes";
 import { inviteRouter, orgRouter } from "./modules/organizations/org.routes";
 import scannerRouter from "./modules/scanner/scanner.routes";
+import poamRouter from "./modules/poam/poam.routes";
+import { dashboardRouter, reportRouter } from "./modules/reports/report.routes";
 import healthRouter from "./routes/health";
 
 const malformedJsonHandler: ErrorRequestHandler = (err, _req, res, next) => {
@@ -54,7 +56,10 @@ export function createApp() {
   app.use("/api/v1/orgs/:orgId/domains", domainRouter);
   app.use("/api/v1/orgs/:orgId/assets", assetRouter);
   app.use("/api/v1/orgs/:orgId/evidence", evidenceRouter);
+  app.use("/api/v1/orgs/:orgId/assessments", reportRouter);
   app.use("/api/v1/orgs/:orgId/assessments", assessmentRouter);
+  app.use("/api/v1/orgs/:orgId/dashboard", dashboardRouter);
+  app.use("/api/v1/orgs/:orgId/poam", poamRouter);
   app.use("/api/v1/auditor", auditorRouter);
   app.use("/api/v1/scanner", scannerRouter);
   app.use("/api/v1/invites", inviteRouter);

@@ -35,6 +35,7 @@ export const createAssessmentSchema = z
     period_end: isoDateSchema,
     target_maturity_default: z.number().min(1).max(5).default(3.0),
     asset_ids: z.array(uuidSchema).optional(),
+    carry_from_assessment_id: uuidSchema.optional(),
   })
   .refine((data) => data.period_start <= data.period_end, {
     message: "period_start must be on or before period_end",
@@ -54,6 +55,7 @@ export const updateControlAssessmentSchema = z.object({
   inherent_likelihood: z.number().min(1).max(5).nullable().optional(),
   contributor_note: z.string().trim().max(4000).nullable().optional(),
   assigned_to: uuidSchema.nullable().optional(),
+  confirm_carried_over: z.boolean().optional(),
 });
 
 export const linkEvidenceSchema = z.object({

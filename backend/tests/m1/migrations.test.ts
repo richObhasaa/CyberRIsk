@@ -217,3 +217,38 @@ describe("Assetra M1 Supabase migrations & NIST CSF 2.0 seed", () => {
     expect(seedSql).toMatch(/ON\s+CONFLICT\s*\(control_id,\s*requirement_id\)\s+DO\s+NOTHING/i);
   });
 });
+
+describe("Assetra M4 migration 007", () => {
+  const sql = fs.readFileSync(
+    path.join(MIGRATIONS_DIR, "007_poam_resolution_and_carry_forward.sql"),
+    "utf8"
+  );
+
+  it.each([
+    ["poam_items", "resolution_note", "TEXT"],
+    ["poam_items", "resolved_by", "UUID"],
+    ["poam_items", "resolved_at", "TIMESTAMPTZ"],
+    ["control_assessments", "carried_over_unconfirmed", String.raw`BOOLEAN\s+NOT\s+NULL\s+DEFAULT\s+false`],
+  ])("adds %s.%s idempotently", (table, column, type) => {
+    const pattern = new RegExp(
+      String.raw`ALTER\s+TABLE\s+${table}\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+${column}\s+${type}\s*;`,
+      "i"
+    );
+    expect(sql).toMatch(pattern);
+  });
+
+  it("protects POA&M items from duplicates with partial unique indexes", () => {
+    for (const col of ["control_assessment_id", "scan_finding_id"]) {
+      const pattern = new RegExp(
+        String.raw`CREATE\s+UNIQUE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+\w+\s+ON\s+poam_items\s*\(\s*assessment_id\s*,\s*${col}\s*\)\s+WHERE\s+${col}\s+IS\s+NOT\s+NULL\s*;`,
+        "i"
+      );
+      expect(sql).toMatch(pattern);
+    }
+  });
+
+  it("does not touch earlier migrations' tables destructively", () => {
+    expect(sql).not.toMatch(/DROP\s+(TABLE|COLUMN)/i);
+    expect(sql).not.toMatch(/CREATE\s+TABLE/i);
+  });
+});

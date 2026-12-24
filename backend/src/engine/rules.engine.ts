@@ -22,6 +22,8 @@ export interface AssetScanContext {
   ciaImpactScore: number;
   latestScanAt: string | null;
   openFindings: AssetScanFindingContext[];
+  // Control codes the latest scan really probed; unchecked controls cannot be passing.
+  checkedControlCodes: string[];
 }
 
 export interface ControlRuleInput {
@@ -108,6 +110,7 @@ export function isPassingLinkedScan(input: {
     (asset) =>
       asset.latestScanAt !== null &&
       new Date(asset.latestScanAt) >= cutoff &&
+      asset.checkedControlCodes.includes(input.controlCode) &&
       !hasOpenHighOrCriticalFinding(asset, input.controlCode)
   );
 }

@@ -45,6 +45,8 @@ function createQueryBuilder(table: string) {
   let upsertConflictCols: string[] = [];
   let upsertIgnoreDuplicates = false;
   let orderBy: { col: string; ascending: boolean } | null = null;
+  let rangeWindow: { from: number; to: number } | null = null;
+  let limitCount: number | null = null;
   let cardinality: "many" | "single" | "maybeSingle" = "many";
   const filters: Filter[] = [];
 
@@ -138,6 +140,9 @@ function createQueryBuilder(table: string) {
       });
     }
 
+    if (rangeWindow) result = result.slice(rangeWindow.from, rangeWindow.to + 1);
+    if (limitCount !== null) result = result.slice(0, limitCount);
+
     if (cardinality === "single") {
       return result.length === 1
         ? { data: result[0], error: null }
@@ -187,6 +192,14 @@ function createQueryBuilder(table: string) {
     },
     order: (col: string, opts?: { ascending?: boolean }) => {
       orderBy = { col, ascending: opts?.ascending ?? true };
+      return builder;
+    },
+    range: (from: number, to: number) => {
+      rangeWindow = { from, to };
+      return builder;
+    },
+    limit: (count: number) => {
+      limitCount = count;
       return builder;
     },
     single: () => {

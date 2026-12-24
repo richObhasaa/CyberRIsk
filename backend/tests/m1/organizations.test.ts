@@ -19,6 +19,9 @@ const store = vi.hoisted(() => ({
     frameworks: [] as Row[],
   } as Record<string, Row[]>,
   usersByToken: new Map<string, { id: string; email: string }>(),
+  fullNames: new Map<string, string>(),
+  failLookups: new Set<string>(),
+  lookedUp: [] as string[],
 }));
 
 function resetStore() {
@@ -28,6 +31,9 @@ function resetStore() {
   store.tables.audit_logs = [];
   store.tables.frameworks = [];
   store.usersByToken.clear();
+  store.fullNames.clear();
+  store.failLookups.clear();
+  store.lookedUp = [];
 }
 
 function matchesFilters(row: Row, filters: Filter[]): boolean {
@@ -244,6 +250,25 @@ vi.mock("../../src/db/supabase", () => ({
         }
         return { data: { user }, error: null };
       }),
+      admin: {
+        getUserById: vi.fn(async (id: string) => {
+          store.lookedUp.push(id);
+          if (store.failLookups.has(id)) throw new Error("lookup failed");
+          const user = [...store.usersByToken.values()].find((u) => u.id === id);
+          if (!user) return { data: { user: null }, error: { message: "not found" } };
+          const fullName = store.fullNames.get(id);
+          return {
+            data: {
+              user: {
+                ...user,
+                phone: "+10000000000",
+                user_metadata: fullName ? { full_name: fullName } : {},
+              },
+            },
+            error: null,
+          };
+        }),
+      },
     },
     from: vi.fn((table: string) => createQueryBuilder(table)),
   },
@@ -339,6 +364,48 @@ describe("M1 Task 4 — Multi-Org Management, Copyable Invites & App Wiring", ()
 
     expect(bobRes.status).toBe(403);
     expect(bobRes.body.code).toBe("ORG_ACCESS_DENIED");
+  });
+
+  it("returns full_name and email for members of the org only, tolerating failed lookups", async () => {
+    store.fullNames.set(USER_1.id, "Alice Admin");
+    const createRes = await request(app)
+      .post("/api/v1/orgs")
+      .set("Authorization", "Bearer tok-alice")
+      .send({ name: "Names Org" });
+    const orgId = createRes.body.organization.id;
+    store.tables.organization_members.push({
+      id: "m-carol",
+      organization_id: orgId,
+      user_id: USER_3.id,
+      role: "contributor",
+      audience_tag: null,
+      created_at: new Date().toISOString(),
+    });
+    store.failLookups.add(USER_3.id);
+
+    const res = await request(app)
+      .get(`/api/v1/orgs/${orgId}/members`)
+      .set("Authorization", "Bearer tok-alice");
+    expect(res.status).toBe(200);
+    const alice = res.body.members.find((m: { user_id: string }) => m.user_id === USER_1.id);
+    const carol = res.body.members.find((m: { user_id: string }) => m.user_id === USER_3.id);
+    expect(alice).toMatchObject({ full_name: "Alice Admin", email: USER_1.email });
+    expect(carol).toMatchObject({ full_name: null, email: null });
+    expect(JSON.stringify(res.body)).not.toContain("+10000000000");
+    expect(store.lookedUp.sort()).toEqual([USER_1.id, USER_3.id].sort());
+    expect(store.lookedUp).not.toContain(USER_2.id);
+
+    store.failLookups.clear();
+    const asCarol = await request(app)
+      .get(`/api/v1/orgs/${orgId}/members`)
+      .set("Authorization", "Bearer tok-carol");
+    expect(asCarol.status).toBe(200);
+    expect(asCarol.body.members[0]).toHaveProperty("email");
+
+    const bob = await request(app)
+      .get(`/api/v1/orgs/${orgId}/members`)
+      .set("Authorization", "Bearer tok-bob");
+    expect(bob.status).toBe(403);
   });
 
   it("creates hashed copyable invite URLs and hides pending invites from non-admins", async () => {

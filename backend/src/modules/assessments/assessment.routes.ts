@@ -63,7 +63,7 @@ assessmentRouter.post(
   validate({ body: createAssessmentSchema }),
   async (req, res, next) => {
     try {
-      const assessment = await createAssessment(
+      const { assessment, carryForwardSummary } = await createAssessment(
         req.orgMembership!.organizationId,
         req.user!.id,
         req.body as CreateAssessmentInput,
@@ -72,6 +72,7 @@ assessmentRouter.post(
       res.status(201).json({
         success: true,
         assessment,
+        ...(carryForwardSummary ? { carryForwardSummary } : {}),
       });
     } catch (err) {
       next(err);
@@ -209,7 +210,7 @@ assessmentRouter.post(
   validate({ params: assessmentIdParamsSchema }),
   async (req, res, next) => {
     try {
-      const assessment = await submitAssessment(
+      const { assessment, droppedAssets } = await submitAssessment(
         req.orgMembership!.organizationId,
         getParam(req.params.id),
         req.user!.id,
@@ -218,6 +219,7 @@ assessmentRouter.post(
       res.status(200).json({
         success: true,
         assessment,
+        dropped_assets: droppedAssets,
       });
     } catch (err) {
       next(err);

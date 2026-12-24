@@ -177,6 +177,42 @@ export async function createOrganization(
   };
 }
 
+const LOOKUP_BATCH = 5;
+
+interface MemberIdentity {
+  full_name: string | null;
+  email: string | null;
+}
+
+// Only ids taken from this organization's member rows are looked up; failures give nulls.
+async function lookupIdentities(userIds: string[]): Promise<Map<string, MemberIdentity>> {
+  const result = new Map<string, MemberIdentity>();
+  for (let i = 0; i < userIds.length; i += LOOKUP_BATCH) {
+    const batch = userIds.slice(i, i + LOOKUP_BATCH);
+    await Promise.all(
+      batch.map(async (id) => {
+        let identity: MemberIdentity = { full_name: null, email: null };
+        try {
+          const { data, error } = await supabaseAdmin.auth.admin.getUserById(id);
+          const user = error ? null : data?.user;
+          if (user) {
+            const meta = user.user_metadata as Record<string, unknown> | undefined;
+            const name = typeof meta?.full_name === "string" ? meta.full_name.trim() : "";
+            identity = {
+              full_name: name || null,
+              email: typeof user.email === "string" && user.email ? user.email : null,
+            };
+          }
+        } catch {
+          // a failed lookup only means no display details for this member
+        }
+        result.set(id, identity);
+      })
+    );
+  }
+  return result;
+}
+
 export async function listOrganizationMembers(
   orgId: string,
   callerRole: OrgRole
@@ -191,10 +227,16 @@ export async function listOrganizationMembers(
     throw memError;
   }
 
-  const members = (memberRows ?? []) as Pick<
+  const memberBase = (memberRows ?? []) as Pick<
     MemberRow,
     "id" | "user_id" | "role" | "audience_tag" | "created_at"
   >[];
+  const identities = await lookupIdentities(memberBase.map((m) => m.user_id));
+  const members = memberBase.map((m) => ({
+    ...m,
+    full_name: identities.get(m.user_id)?.full_name ?? null,
+    email: identities.get(m.user_id)?.email ?? null,
+  }));
 
   if (callerRole !== "org_admin") {
     return { members };

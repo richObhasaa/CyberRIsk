@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "../../db/supabase";
+import { selectAllPages } from "../../db/paginate";
 import {
   aggregateAssessmentSummary,
   aggregateDomainResults,
@@ -16,7 +17,12 @@ import {
 import type { FindingSeverity } from "../../engine/scan.diff";
 import { AppError } from "../../middleware/errorHandler";
 import type { AudienceTag, OrgRole } from "../../middleware/requireAuth";
+import { fetchLatestScanPerAsset, registerAssetScannedHook } from "../assets/asset.service";
 import { writeAuditLog } from "../audit-log/auditLog.service";
+import { buildExecutiveSummary } from "../reports/executive-summary";
+import { checkedControlCodes } from "../scanner/conclusive";
+import { isSameScanTarget } from "../scanner/targetHost";
+import type { ScanProfile } from "../scanner/scanner.service";
 import {
   registerEvidenceDeletedHook,
   registerEvidenceVerifiedHook,
@@ -49,7 +55,7 @@ export type AssessmentFinalizedHook = (
   orgId: string
 ) => Promise<void>;
 
-interface AssessmentRow {
+export interface AssessmentRow {
   id: string;
   organization_id: string;
   framework_id: string;
@@ -103,7 +109,7 @@ interface ControlRow {
   default_target_maturity: number;
 }
 
-interface ControlAssessmentRow {
+export interface ControlAssessmentRow {
   id: string;
   assessment_id: string;
   organization_id: string;
@@ -126,6 +132,7 @@ interface ControlAssessmentRow {
   auditor_review_status: AuditorReviewStatus;
   auditor_comment: string | null;
   last_edited_by: string | null;
+  carried_over_unconfirmed: boolean;
   updated_at: string;
 }
 
@@ -146,7 +153,7 @@ interface OrgAssetRow {
   status: "active" | "retired";
 }
 
-interface AssetSnapshotRow {
+export interface AssetSnapshotRow {
   id: string;
   assessment_id: string;
   organization_id: string;
@@ -156,7 +163,7 @@ interface AssetSnapshotRow {
   snapshotted_at: string;
 }
 
-interface ScanRow {
+export interface ScanRow {
   id: string;
   asset_id: string | null;
   score: number | null;
@@ -177,7 +184,7 @@ export interface CanonicalDomainResult {
   unverified_count: number;
 }
 
-interface ScanFindingRow {
+export interface ScanFindingRow {
   id: string;
   scan_id: string;
   asset_id: string | null;
@@ -207,6 +214,7 @@ interface EvidenceArtifactRow {
   auditor_note: string | null;
   verified_by: string | null;
   verified_at: string | null;
+  uploaded_by: string;
 }
 
 interface EvidenceLinkRow {
@@ -216,7 +224,7 @@ interface EvidenceLinkRow {
   linked_at: string;
 }
 
-interface DomainResultRow {
+export interface DomainResultRow {
   id: string;
   assessment_id: string;
   domain_id: string;
@@ -234,7 +242,7 @@ interface LinkedEvidenceWithMeta extends EvidenceArtifactRow {
   linked_at: string;
 }
 
-interface FrameworkControlBundle {
+export interface FrameworkControlBundle {
   domains: FrameworkDomainRow[];
   controls: ControlRow[];
   controlById: Map<string, ControlRow>;
@@ -255,22 +263,22 @@ interface FrameworkControlBundle {
 const ASSESSMENT_COLUMNS =
   "id, organization_id, framework_id, title, period_start, period_end, scoping_answers_json, target_maturity_default, status, created_by, submitted_by, submitted_at, finalized_by, finalized_at, overall_maturity, overall_residual_risk, overall_risk_tier, executive_summary, auditor_summary, carried_from_assessment_id, created_at, updated_at";
 
-const CONTROL_ASSESSMENT_COLUMNS =
-  "id, assessment_id, organization_id, control_id, assigned_to, is_applicable, na_justification, target_maturity, claimed_maturity, effective_maturity, inherent_likelihood, inherent_impact, inherent_score, residual_score, flags_json, evidence_snapshot_json, contributor_note, auditor_override_maturity, auditor_override_reason, auditor_review_status, auditor_comment, last_edited_by, updated_at";
+export const CONTROL_ASSESSMENT_COLUMNS =
+  "id, assessment_id, organization_id, control_id, assigned_to, is_applicable, na_justification, target_maturity, claimed_maturity, effective_maturity, inherent_likelihood, inherent_impact, inherent_score, residual_score, flags_json, evidence_snapshot_json, contributor_note, auditor_override_maturity, auditor_override_reason, auditor_review_status, auditor_comment, last_edited_by, carried_over_unconfirmed, updated_at";
 
 const CONTROL_COLUMNS =
   "id, code, title, plain_question, audience_tag, applicable_asset_types, scoping_tags, rubric_json, weight, default_target_maturity";
 
 const EVIDENCE_COLUMNS =
-  "id, organization_id, title, doc_type, storage_path, original_filename, mime_type, size_bytes, sha256_hash, evidence_date, expires_at, auditor_status, auditor_note, verified_by, verified_at";
+  "id, organization_id, title, doc_type, storage_path, original_filename, mime_type, size_bytes, sha256_hash, evidence_date, expires_at, auditor_status, auditor_note, verified_by, verified_at, uploaded_by";
 
 const ASSET_COLUMNS =
   "id, organization_id, name, asset_type, url, hostname, owner, location, environment, confidentiality, integrity, availability, cia_impact_score, status";
 
-const SNAPSHOT_COLUMNS =
+export const SNAPSHOT_COLUMNS =
   "id, assessment_id, organization_id, source_asset_id, snapshot_json, latest_scan_id, snapshotted_at";
 
-const DOMAIN_RESULT_COLUMNS =
+export const DOMAIN_RESULT_COLUMNS =
   "id, assessment_id, domain_id, avg_claimed_maturity, avg_effective_maturity, avg_target_maturity, maturity_gap, avg_residual_risk, open_conflicts_count, unverified_count";
 
 const MIN_OVERRIDE_REASON_LEN = 15;
@@ -290,7 +298,7 @@ export function registerAssessmentFinalizedHook(
   };
 }
 
-function toNumber(value: unknown): number | null {
+export function toNumber(value: unknown): number | null {
   if (value === null || value === undefined) return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
@@ -311,9 +319,10 @@ function toFlagsArray(value: unknown): VerificationFlag[] {
   );
 }
 
-function normalizeControlAssessment(raw: ControlAssessmentRow): ControlAssessmentRow {
+export function normalizeControlAssessment(raw: ControlAssessmentRow): ControlAssessmentRow {
   return {
     ...raw,
+    carried_over_unconfirmed: raw.carried_over_unconfirmed === true,
     target_maturity: toNumber(raw.target_maturity) ?? 3.0,
     claimed_maturity: toNumber(raw.claimed_maturity),
     effective_maturity: toNumber(raw.effective_maturity),
@@ -379,6 +388,31 @@ function buildAssetSnapshotJson(asset: OrgAssetRow): Record<string, unknown> {
   };
 }
 
+const FROZEN_SNAPSHOT_KEYS = ["open_findings", "latest_scan_score", "latest_scan_at"] as const;
+
+function stripFrozenKeys(json: Record<string, unknown>): Record<string, unknown> {
+  const rest = { ...json };
+  for (const key of FROZEN_SNAPSHOT_KEYS) delete rest[key];
+  return rest;
+}
+
+// Findings frozen into the snapshots at finalization; null when any snapshot predates freezing.
+export function getFrozenOpenFindings(snapshots: AssetSnapshotRow[]): ScanFindingRow[] | null {
+  const all: ScanFindingRow[] = [];
+  for (const snapshot of snapshots) {
+    const frozen = snapshot.snapshot_json?.open_findings;
+    if (!Array.isArray(frozen)) return null;
+    all.push(...(frozen as ScanFindingRow[]));
+  }
+  return all;
+}
+
+export const controlHasConflict = (ca: ControlAssessmentRow): boolean =>
+  ca.is_applicable && ca.flags_json.includes("EVIDENCE_CONFLICT");
+
+export const controlHasOverride = (ca: ControlAssessmentRow): boolean =>
+  ca.is_applicable && ca.auditor_override_maturity !== null;
+
 function periodsOverlap(
   aStart: string,
   aEnd: string,
@@ -388,7 +422,7 @@ function periodsOverlap(
   return aStart <= bEnd && aEnd >= bStart;
 }
 
-async function fetchAssessmentInOrg(
+export async function fetchAssessmentInOrg(
   orgId: string,
   assessmentId: string
 ): Promise<AssessmentRow> {
@@ -454,7 +488,7 @@ async function assertAuditorNotEditor(
   }
 }
 
-async function loadFrameworkControls(
+export async function loadFrameworkControls(
   frameworkId: string
 ): Promise<FrameworkControlBundle> {
   const { data: domainRows, error: domainError } = await supabaseAdmin
@@ -609,21 +643,7 @@ async function fetchLatestScanByAssetId(
 ): Promise<Map<string, ScanRow>> {
   const latestByAsset = new Map<string, ScanRow>();
   if (assetIds.length === 0) return latestByAsset;
-
-  const { data, error } = await supabaseAdmin
-    .from("asset_scans")
-    .select("id, asset_id, score, scanned_at")
-    .eq("organization_id", orgId)
-    .in("asset_id", assetIds)
-    .order("scanned_at", { ascending: false });
-
-  if (error) throw error;
-  for (const row of (data ?? []) as ScanRow[]) {
-    if (row.asset_id && !latestByAsset.has(row.asset_id)) {
-      latestByAsset.set(row.asset_id, row);
-    }
-  }
-  return latestByAsset;
+  return fetchLatestScanPerAsset<ScanRow>(orgId, assetIds, "id, asset_id, score, scanned_at");
 }
 
 async function syncAssetSnapshots(
@@ -755,6 +775,7 @@ async function refreshSnapshotScanRefs(
         .from("assessment_asset_snapshots")
         .update({
           latest_scan_id: newScanId,
+          snapshot_json: stripFrozenKeys(snap.snapshot_json ?? {}),
           snapshotted_at: now,
         })
         .eq("id", snap.id)
@@ -768,7 +789,7 @@ async function refreshSnapshotScanRefs(
   return existing.map((snap) => updatedById.get(snap.id) ?? snap);
 }
 
-async function loadAssetScanContextsFromSnapshots(
+export async function loadAssetScanContextsFromSnapshots(
   assessmentId: string,
   orgId: string
 ): Promise<{
@@ -786,43 +807,122 @@ async function loadAssetScanContextsFromSnapshots(
   if (snapError) throw snapError;
   const snapshots = (snapRows ?? []) as AssetSnapshotRow[];
 
-  const scanIds = Array.from(
-    new Set(
-      snapshots
-        .map((s) => s.latest_scan_id)
-        .filter((id): id is string => typeof id === "string" && id.length > 0)
-    )
-  );
-
+  const assetIds = snapshots.map((s) => s.source_asset_id);
   const scanById = new Map<string, ScanRow>();
-  const openFindingsByScanId = new Map<string, ScanFindingRow[]>();
-  const allOpenFindings: ScanFindingRow[] = [];
+  const findingsByAssetId = new Map<string, ScanFindingRow[]>();
 
-  if (scanIds.length > 0) {
-    const { data: scanRows, error: scanError } = await supabaseAdmin
-      .from("asset_scans")
-      .select("id, asset_id, score, scanned_at")
-      .in("id", scanIds);
-    if (scanError) throw scanError;
-    for (const scan of (scanRows ?? []) as ScanRow[]) {
+  const latestScanFacts = new Map<
+    string,
+    { observations: Record<string, unknown>; profile: ScanProfile; targetUrl: string | null }
+  >();
+  const typesInSnapshotScan = new Map<string, Set<string>>();
+
+  if (assetIds.length > 0) {
+    // Findings still open on the asset count even if a later scan could not re-check them.
+    const findingRows = await selectAllPages<ScanFindingRow>((from, to) =>
+      supabaseAdmin
+        .from("asset_scan_findings")
+        .select(
+          "id, scan_id, asset_id, control_code, finding_type, severity, title, description, remediation_hint, evidence_detail_json, status"
+        )
+        .eq("organization_id", orgId)
+        .in("asset_id", assetIds)
+        .eq("status", "open")
+        .order("id")
+        .range(from, to)
+    );
+    for (const finding of findingRows) {
+      const list = findingsByAssetId.get(finding.asset_id ?? "") ?? [];
+      list.push(finding);
+      findingsByAssetId.set(finding.asset_id ?? "", list);
+    }
+
+    const scanRows = await selectAllPages<ScanRow>((from, to) =>
+      supabaseAdmin
+        .from("asset_scans")
+        .select("id, asset_id, score, scanned_at")
+        .eq("organization_id", orgId)
+        .in("asset_id", assetIds)
+        .order("id")
+        .range(from, to)
+    );
+    for (const scan of scanRows) {
       scanById.set(scan.id, scan);
     }
 
-    const { data: findingRows, error: findingError } = await supabaseAdmin
-      .from("asset_scan_findings")
-      .select(
-        "id, scan_id, asset_id, control_code, finding_type, severity, title, description, remediation_hint, evidence_detail_json, status"
-      )
-      .in("scan_id", scanIds)
-      .eq("status", "open");
-    if (findingError) throw findingError;
+    // One latest scan per snapshot, so this id list is bounded by the asset count.
+    const latestIds = snapshots
+      .map((s) => s.latest_scan_id)
+      .filter((id): id is string => typeof id === "string" && id.length > 0);
+    if (latestIds.length > 0) {
+      const { data: factRows, error: factError } = await supabaseAdmin
+        .from("asset_scans")
+        .select("id, scan_profile, observations_json, target_url")
+        .eq("organization_id", orgId)
+        .in("id", latestIds);
+      if (factError) throw factError;
+      for (const row of (factRows ?? []) as Array<{
+        id: string;
+        scan_profile: ScanProfile;
+        observations_json: Record<string, unknown> | null;
+        target_url: string | null;
+      }>) {
+        latestScanFacts.set(row.id, {
+          observations: row.observations_json ?? {},
+          profile: row.scan_profile,
+          targetUrl: row.target_url,
+        });
+      }
 
-    for (const finding of (findingRows ?? []) as ScanFindingRow[]) {
-      allOpenFindings.push(finding);
-      const list = openFindingsByScanId.get(finding.scan_id) ?? [];
-      list.push(finding);
-      openFindingsByScanId.set(finding.scan_id, list);
+      const snapshotScanFindings = await selectAllPages<{ scan_id: string; finding_type: string }>(
+        (from, to) =>
+          supabaseAdmin
+            .from("asset_scan_findings")
+            .select("scan_id, finding_type")
+            .eq("organization_id", orgId)
+            .in("scan_id", latestIds)
+            .order("id")
+            .range(from, to)
+      );
+      for (const row of snapshotScanFindings) {
+        const types = typesInSnapshotScan.get(row.scan_id) ?? new Set<string>();
+        types.add(row.finding_type);
+        typesInSnapshotScan.set(row.scan_id, types);
+      }
     }
+  }
+
+  const scannedAtOf = (scanId: string): string => scanById.get(scanId)?.scanned_at ?? "";
+
+  // Per finding type keep only the newest scan's rows. Scans after the snapshot's scan count only for
+  // finding types that the snapshot's own scan already had, so a finding that comes back is not lost.
+  const currentFindingsFor = (snapshot: AssetSnapshotRow): ScanFindingRow[] => {
+    const latest = snapshot.latest_scan_id
+      ? scanById.get(snapshot.latest_scan_id)
+      : undefined;
+    if (!latest) return [];
+    const knownTypes = typesInSnapshotScan.get(latest.id);
+    const candidates = (findingsByAssetId.get(snapshot.source_asset_id) ?? []).filter((f) => {
+      const scannedAt = scannedAtOf(f.scan_id);
+      if (scannedAt === "") return false;
+      return scannedAt <= latest.scanned_at || (knownTypes?.has(f.finding_type) ?? false);
+    });
+    const newestScanByType = new Map<string, string>();
+    for (const f of candidates) {
+      const known = newestScanByType.get(f.finding_type);
+      if (!known || scannedAtOf(f.scan_id) > scannedAtOf(known)) {
+        newestScanByType.set(f.finding_type, f.scan_id);
+      }
+    }
+    return candidates.filter((f) => newestScanByType.get(f.finding_type) === f.scan_id);
+  };
+
+  const allOpenFindings: ScanFindingRow[] = [];
+  const findingsBySnapshotId = new Map<string, ScanFindingRow[]>();
+  for (const snapshot of snapshots) {
+    const current = currentFindingsFor(snapshot);
+    findingsBySnapshotId.set(snapshot.id, current);
+    allOpenFindings.push(...current);
   }
 
   const scanContexts: AssetScanContext[] = snapshots.map((snapshot) => {
@@ -830,14 +930,17 @@ async function loadAssetScanContextsFromSnapshots(
     const scan = snapshot.latest_scan_id
       ? scanById.get(snapshot.latest_scan_id)
       : undefined;
-    const findings: AssetScanFindingContext[] = snapshot.latest_scan_id
-      ? (openFindingsByScanId.get(snapshot.latest_scan_id) ?? []).map((f) => ({
-          controlCode: f.control_code,
-          severity: f.severity,
-          status: f.status,
-        }))
-      : [];
+    const findings: AssetScanFindingContext[] = (
+      findingsBySnapshotId.get(snapshot.id) ?? []
+    ).map((f) => ({
+      controlCode: f.control_code,
+      severity: f.severity,
+      status: f.status,
+    }));
 
+    const facts = snapshot.latest_scan_id
+      ? latestScanFacts.get(snapshot.latest_scan_id)
+      : undefined;
     const rawUrl = typeof meta.url === "string" ? meta.url.trim() : "";
 
     return {
@@ -848,6 +951,10 @@ async function loadAssetScanContextsFromSnapshots(
       ciaImpactScore: toNumber(meta.cia_impact_score) ?? 3.0,
       latestScanAt: scan?.scanned_at ?? null,
       openFindings: findings,
+      checkedControlCodes:
+        facts && isSameScanTarget(facts.targetUrl, rawUrl)
+          ? checkedControlCodes(facts.observations, facts.profile)
+          : [],
     };
   });
 
@@ -1187,12 +1294,183 @@ export async function listAssessments(orgId: string): Promise<AssessmentRow[]> {
   return ((data ?? []) as AssessmentRow[]).map(normalizeAssessment);
 }
 
+export interface EvidenceRenewalEntry {
+  evidence_id: string;
+  title: string;
+  expires_at: string;
+  controls: Array<{ id: string; code: string; title: string }>;
+}
+
+export interface CarryForwardSummary {
+  clonedControls: number;
+  skippedRetiredAssets: number;
+  expiredEvidenceSkipped: EvidenceRenewalEntry[];
+  rejectedEvidenceSkipped: EvidenceRenewalEntry[];
+  unconfirmedControls: number;
+}
+
+const LINK_CHUNK = 50;
+
+function chunk<T>(items: T[]): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += LINK_CHUNK) chunks.push(items.slice(i, i + LINK_CHUNK));
+  return chunks;
+}
+
+async function loadCarrySource(
+  orgId: string,
+  frameworkId: string,
+  sourceId: string
+): Promise<AssessmentRow> {
+  const source = await fetchAssessmentInOrg(orgId, sourceId);
+  if (source.status !== "finalized") {
+    throw new AppError(
+      409,
+      "ASSESSMENT_NOT_FINALIZED",
+      "Only a finalized assessment can be carried forward"
+    );
+  }
+  if (source.framework_id !== frameworkId) {
+    throw new AppError(
+      422,
+      "FRAMEWORK_MISMATCH",
+      "The source assessment uses a different framework"
+    );
+  }
+  return source;
+}
+
+async function loadCarriedAssetIds(
+  orgId: string,
+  sourceId: string
+): Promise<{ activeIds: string[]; skipped: number }> {
+  const snapshots = await selectAllPages<{ source_asset_id: string }>((from, to) =>
+    supabaseAdmin
+      .from("assessment_asset_snapshots")
+      .select("source_asset_id")
+      .eq("assessment_id", sourceId)
+      .eq("organization_id", orgId)
+      .order("source_asset_id")
+      .range(from, to)
+  );
+  const active = await selectAllPages<{ id: string }>((from, to) =>
+    supabaseAdmin
+      .from("organization_assets")
+      .select("id")
+      .eq("organization_id", orgId)
+      .eq("status", "active")
+      .order("id")
+      .range(from, to)
+  );
+  const activeSet = new Set(active.map((a) => a.id));
+  const activeIds = snapshots.map((s) => s.source_asset_id).filter((id) => activeSet.has(id));
+  return { activeIds, skipped: snapshots.length - activeIds.length };
+}
+
+// Sorts a source audit's evidence links into carry / expired / rejected for a new period end.
+export async function classifySourceEvidence(params: {
+  orgId: string;
+  sourceAssessmentId: string;
+  periodEnd: string;
+  controlById: Map<string, ControlRow>;
+}): Promise<{
+  expired: EvidenceRenewalEntry[];
+  rejected: EvidenceRenewalEntry[];
+  carry: Array<{ control_id: string; evidence_id: string }>;
+}> {
+  const sourceCas = await selectAllPages<{ id: string; control_id: string }>((from, to) =>
+    supabaseAdmin
+      .from("control_assessments")
+      .select("id, control_id")
+      .eq("assessment_id", params.sourceAssessmentId)
+      .eq("organization_id", params.orgId)
+      .order("id")
+      .range(from, to)
+  );
+  const controlIdByCaId = new Map(sourceCas.map((ca) => [ca.id, ca.control_id]));
+
+  const links: EvidenceLinkRow[] = [];
+  for (const ids of chunk(sourceCas.map((ca) => ca.id))) {
+    links.push(
+      ...(await selectAllPages<EvidenceLinkRow>((from, to) =>
+        supabaseAdmin
+          .from("control_assessment_evidence")
+          .select("control_assessment_id, evidence_id, linked_by, linked_at")
+          .in("control_assessment_id", ids)
+          .order("control_assessment_id")
+          .order("evidence_id")
+          .range(from, to)
+      ))
+    );
+  }
+
+  type Artifact = Pick<EvidenceArtifactRow, "id" | "title" | "expires_at" | "auditor_status">;
+  const artifacts = new Map<string, Artifact>();
+  for (const ids of chunk(Array.from(new Set(links.map((l) => l.evidence_id))))) {
+    const rows = await selectAllPages<Artifact>((from, to) =>
+      supabaseAdmin
+        .from("evidence_artifacts")
+        .select("id, title, expires_at, auditor_status")
+        .eq("organization_id", params.orgId)
+        .in("id", ids)
+        .order("id")
+        .range(from, to)
+    );
+    for (const row of rows) artifacts.set(row.id, row);
+  }
+
+  const expired = new Map<string, EvidenceRenewalEntry>();
+  const rejected = new Map<string, EvidenceRenewalEntry>();
+  const carry: Array<{ control_id: string; evidence_id: string }> = [];
+  for (const link of links) {
+    const artifact = artifacts.get(link.evidence_id);
+    const control = params.controlById.get(controlIdByCaId.get(link.control_assessment_id) ?? "");
+    if (!artifact || !control) continue;
+    const expiresAt = String(artifact.expires_at).slice(0, 10);
+    const bucket = expiresAt < params.periodEnd ? expired : artifact.auditor_status === "rejected" ? rejected : null;
+    if (!bucket) {
+      carry.push({ control_id: control.id, evidence_id: artifact.id });
+      continue;
+    }
+    const entry = bucket.get(artifact.id) ?? {
+      evidence_id: artifact.id,
+      title: artifact.title,
+      expires_at: expiresAt,
+      controls: [],
+    };
+    if (!entry.controls.some((c) => c.id === control.id)) {
+      entry.controls.push({ id: control.id, code: control.code, title: control.title });
+    }
+    bucket.set(artifact.id, entry);
+  }
+
+  const sorted = (map: Map<string, EvidenceRenewalEntry>): EvidenceRenewalEntry[] =>
+    [...map.values()]
+      .map((e) => ({ ...e, controls: [...e.controls].sort((a, b) => a.code.localeCompare(b.code)) }))
+      .sort((a, b) => a.title.localeCompare(b.title) || a.evidence_id.localeCompare(b.evidence_id));
+  return { expired: sorted(expired), rejected: sorted(rejected), carry };
+}
+
+async function discardDraft(orgId: string, assessmentId: string): Promise<void> {
+  try {
+    const { error } = await supabaseAdmin
+      .from("assessments")
+      .delete()
+      .eq("id", assessmentId)
+      .eq("organization_id", orgId)
+      .eq("status", "draft");
+    if (error) console.error("[Assetra] could not discard draft assessment", assessmentId);
+  } catch {
+    console.error("[Assetra] could not discard draft assessment", assessmentId);
+  }
+}
+
 export async function createAssessment(
   orgId: string,
   actorUserId: string,
   input: CreateAssessmentInput,
   ipAddress: string | null
-): Promise<AssessmentRow> {
+): Promise<{ assessment: AssessmentRow; carryForwardSummary: CarryForwardSummary | null }> {
   if (input.period_start > input.period_end) {
     throw new AppError(
       422,
@@ -1212,6 +1490,10 @@ export async function createAssessment(
   if (!framework) {
     throw new AppError(404, "FRAMEWORK_NOT_FOUND", "Framework not found");
   }
+
+  const source = input.carry_from_assessment_id
+    ? await loadCarrySource(orgId, framework.id, input.carry_from_assessment_id)
+    : null;
 
   const { data: existingRows, error: overlapError } = await supabaseAdmin
     .from("assessments")
@@ -1253,10 +1535,11 @@ export async function createAssessment(
       title: input.title,
       period_start: input.period_start,
       period_end: input.period_end,
-      scoping_answers_json: {},
+      scoping_answers_json: source?.scoping_answers_json ?? {},
       target_maturity_default: input.target_maturity_default,
       status: "draft",
       created_by: actorUserId,
+      carried_from_assessment_id: source?.id ?? null,
       created_at: now,
       updated_at: now,
     })
@@ -1269,61 +1552,220 @@ export async function createAssessment(
 
   const assessment = normalizeAssessment(created as AssessmentRow);
 
-  await recordEditor(assessment.id, actorUserId, "create");
-  await syncAssetSnapshots(orgId, assessment.id, input.asset_ids);
+  try {
+    await recordEditor(assessment.id, actorUserId, "create");
 
-  const frameworkBundle = await loadFrameworkControls(framework.id);
-  if (frameworkBundle.controls.length > 0) {
-    const seedRows = frameworkBundle.controls.map((control) => ({
-      assessment_id: assessment.id,
-      organization_id: orgId,
-      control_id: control.id,
-      assigned_to: null,
-      is_applicable: true,
-      na_justification: null,
-      target_maturity: input.target_maturity_default,
-      claimed_maturity: null,
-      effective_maturity: null,
-      inherent_likelihood: null,
-      inherent_impact: null,
-      inherent_score: null,
-      residual_score: null,
-      flags_json: [],
-      evidence_snapshot_json: null,
-      contributor_note: null,
-      auditor_override_maturity: null,
-      auditor_override_reason: null,
-      auditor_review_status: "pending",
-      auditor_comment: null,
-      last_edited_by: null,
-      updated_at: now,
-    }));
+    let skippedRetiredAssets = 0;
+    let assetIds = input.asset_ids;
+    if (source && assetIds === undefined) {
+      const carried = await loadCarriedAssetIds(orgId, source.id);
+      assetIds = carried.activeIds;
+      skippedRetiredAssets = carried.skipped;
+    }
+    await syncAssetSnapshots(orgId, assessment.id, assetIds);
 
-    const { error: seedError } = await supabaseAdmin
-      .from("control_assessments")
-      .insert(seedRows);
+    const frameworkBundle = await loadFrameworkControls(framework.id);
+    const sourceCaByControlId = new Map<string, ControlAssessmentRow>();
+    if (source) {
+      const sourceRows = await selectAllPages<ControlAssessmentRow>((from, to) =>
+        supabaseAdmin
+          .from("control_assessments")
+          .select(CONTROL_ASSESSMENT_COLUMNS)
+          .eq("assessment_id", source.id)
+          .eq("organization_id", orgId)
+          .order("id")
+          .range(from, to)
+      );
+      for (const row of sourceRows) {
+        sourceCaByControlId.set(row.control_id, normalizeControlAssessment(row));
+      }
+    }
 
-    if (seedError) throw seedError;
+    let unconfirmedControls = 0;
+    const seedRows = frameworkBundle.controls.map((control) => {
+      const prior = sourceCaByControlId.get(control.id);
+      const answered =
+        prior !== undefined &&
+        (prior.claimed_maturity !== null ||
+          (!prior.is_applicable && prior.na_justification !== AUTO_EXCLUDED_JUSTIFICATION));
+      if (answered) unconfirmedControls += 1;
+      return {
+        assessment_id: assessment.id,
+        organization_id: orgId,
+        control_id: control.id,
+        assigned_to: null,
+        is_applicable: prior?.is_applicable ?? true,
+        na_justification: prior?.na_justification ?? null,
+        target_maturity: prior?.target_maturity ?? input.target_maturity_default,
+        claimed_maturity: prior?.claimed_maturity ?? null,
+        effective_maturity: null,
+        inherent_likelihood: null,
+        inherent_impact: null,
+        inherent_score: null,
+        residual_score: null,
+        flags_json: [],
+        evidence_snapshot_json: null,
+        contributor_note: prior?.contributor_note ?? null,
+        auditor_override_maturity: null,
+        auditor_override_reason: null,
+        auditor_review_status: "pending",
+        auditor_comment: null,
+        last_edited_by: null,
+        carried_over_unconfirmed: answered,
+        updated_at: now,
+      };
+    });
+
+    let carryForwardSummary: CarryForwardSummary | null = source
+      ? {
+          clonedControls: 0,
+          skippedRetiredAssets,
+          expiredEvidenceSkipped: [],
+          rejectedEvidenceSkipped: [],
+          unconfirmedControls: 0,
+        }
+      : null;
+    if (seedRows.length > 0) {
+      const { data: seeded, error: seedError } = await supabaseAdmin
+        .from("control_assessments")
+        .insert(seedRows)
+        .select("id, control_id");
+
+      if (seedError) throw seedError;
+
+      if (source) {
+        const newCaByControlId = new Map(
+          ((seeded ?? []) as Array<{ id: string; control_id: string }>).map((r) => [
+            r.control_id,
+            r.id,
+          ])
+        );
+        const clonedCaIds = new Set<string>();
+        for (const controlId of sourceCaByControlId.keys()) {
+          const newId = newCaByControlId.get(controlId);
+          if (newId) clonedCaIds.add(newId);
+        }
+
+        const evidence = await classifySourceEvidence({
+          orgId,
+          sourceAssessmentId: source.id,
+          periodEnd: assessment.period_end,
+          controlById: frameworkBundle.controlById,
+        });
+        const linkedAt = new Date().toISOString();
+        const freshLinks = evidence.carry.flatMap((c) => {
+          const caId = newCaByControlId.get(c.control_id);
+          return caId
+            ? [
+                {
+                  control_assessment_id: caId,
+                  evidence_id: c.evidence_id,
+                  linked_by: actorUserId,
+                  linked_at: linkedAt,
+                },
+              ]
+            : [];
+        });
+        if (freshLinks.length > 0) {
+          const { error: linkError } = await supabaseAdmin
+            .from("control_assessment_evidence")
+            .insert(freshLinks);
+          if (linkError) throw linkError;
+        }
+        if (clonedCaIds.size > 0) {
+          await reevaluateControlsForAssessment({
+            orgId,
+            assessment,
+            targetControlAssessmentIds: clonedCaIds,
+          });
+        }
+        carryForwardSummary = {
+          clonedControls: clonedCaIds.size,
+          skippedRetiredAssets,
+          expiredEvidenceSkipped: evidence.expired,
+          rejectedEvidenceSkipped: evidence.rejected,
+          unconfirmedControls,
+        };
+      }
+    }
+
+    await writeAuditLog({
+      organizationId: orgId,
+      actorUserId,
+      entityType: "assessment",
+      entityId: assessment.id,
+      action: "ASSESSMENT_CREATED",
+      after: {
+        title: assessment.title,
+        framework_code: input.framework_code,
+        period_start: assessment.period_start,
+        period_end: assessment.period_end,
+        target_maturity_default: assessment.target_maturity_default,
+        control_count: frameworkBundle.controls.length,
+        ...(source ? { carried_from_assessment_id: source.id, carry_forward: carryForwardSummary && {
+                  ...carryForwardSummary,
+                  expiredEvidenceSkipped: carryForwardSummary.expiredEvidenceSkipped.length,
+                  rejectedEvidenceSkipped: carryForwardSummary.rejectedEvidenceSkipped.length,
+                },
+              }
+            : {}),
+      },
+      ipAddress,
+    });
+
+    return { assessment, carryForwardSummary };
+  } catch (err) {
+    await discardDraft(orgId, assessment.id);
+    throw err;
   }
+}
 
-  await writeAuditLog({
-    organizationId: orgId,
-    actorUserId,
-    entityType: "assessment",
-    entityId: assessment.id,
-    action: "ASSESSMENT_CREATED",
-    after: {
-      title: assessment.title,
-      framework_code: input.framework_code,
-      period_start: assessment.period_start,
-      period_end: assessment.period_end,
-      target_maturity_default: assessment.target_maturity_default,
-      control_count: frameworkBundle.controls.length,
-    },
-    ipAddress,
+// Carried-over controls whose source evidence is expired or rejected and that have no valid replacement yet.
+async function loadNeedsFreshEvidence(
+  orgId: string,
+  assessment: AssessmentRow,
+  bundle: FrameworkControlBundle,
+  controlAssessments: ControlAssessmentRow[],
+  evidenceMap: Map<string, LinkedEvidenceWithMeta[]>
+): Promise<Array<EvidenceRenewalEntry & { reason: "expired" | "rejected" }>> {
+  const editable = assessment.status === "draft" || assessment.status === "revision_required";
+  if (!editable || !assessment.carried_from_assessment_id) return [];
+
+  const classified = await classifySourceEvidence({
+    orgId,
+    sourceAssessmentId: assessment.carried_from_assessment_id,
+    periodEnd: assessment.period_end,
+    controlById: bundle.controlById,
   });
+  const caByControlId = new Map(controlAssessments.map((ca) => [ca.control_id, ca]));
+  const stillNeeded = (controlId: string): boolean => {
+    const ca = caByControlId.get(controlId);
+    if (!ca || !ca.is_applicable) return false;
+    return !(evidenceMap.get(ca.id) ?? []).some(
+      (e) =>
+        e.auditor_status !== "rejected" &&
+        String(e.expires_at).slice(0, 10) >= assessment.period_end
+    );
+  };
 
-  return assessment;
+  return [
+    ...classified.expired.map((e) => ({ ...e, reason: "expired" as const })),
+    ...classified.rejected.map((e) => ({ ...e, reason: "rejected" as const })),
+  ]
+    .map((e) => ({ ...e, controls: e.controls.filter((c) => stillNeeded(c.id)) }))
+    .filter((e) => e.controls.length > 0)
+    .sort((a, b) => a.title.localeCompare(b.title) || a.evidence_id.localeCompare(b.evidence_id));
+}
+
+// Evidence as it was when the audit was finalized; null for audits finalized before it was stored.
+function frozenLinkedEvidence(
+  ca: ControlAssessmentRow,
+  orgId: string
+): LinkedEvidenceWithMeta[] | null {
+  if (!Array.isArray(ca.evidence_snapshot_json)) return null;
+  return (ca.evidence_snapshot_json as Array<Omit<LinkedEvidenceWithMeta, "organization_id">>).map(
+    (entry) => ({ ...entry, organization_id: orgId })
+  );
 }
 
 export async function getAssessmentDetail(orgId: string, assessmentId: string) {
@@ -1371,8 +1813,15 @@ export async function getAssessmentDetail(orgId: string, assessmentId: string) {
   const evidenceMap = await loadLinkedEvidenceMap(
     controlAssessments.map((ca) => ca.id)
   );
-  const { snapshots, scanById, openFindings } =
+  const { snapshots, scanById, openFindings: liveFindings } =
     await loadAssetScanContextsFromSnapshots(assessment.id, orgId);
+
+  // A finalized audit shows what was frozen at finalization, not what scans and reviews say today.
+  const finalized = assessment.status === "finalized";
+  const openFindings = (finalized ? getFrozenOpenFindings(snapshots) : null) ?? liveFindings;
+  const judgedOn = finalized && assessment.finalized_at
+    ? assessment.finalized_at.slice(0, 10)
+    : new Date().toISOString().slice(0, 10);
 
   const openFindingsByControlCode = new Map<string, ScanFindingRow[]>();
   for (const finding of openFindings) {
@@ -1380,8 +1829,6 @@ export async function getAssessmentDetail(orgId: string, assessmentId: string) {
     list.push(finding);
     openFindingsByControlCode.set(finding.control_code, list);
   }
-
-  const todayIso = new Date().toISOString().slice(0, 10);
 
   const controls = controlAssessments
     .map((ca) => {
@@ -1406,9 +1853,11 @@ export async function getAssessmentDetail(orgId: string, assessmentId: string) {
         domain_code: domain?.code ?? null,
         requirements,
         controlAssessment: ca,
-        linkedEvidence: (evidenceMap.get(ca.id) ?? []).map((ev) => ({
+        linkedEvidence: (
+          (finalized ? frozenLinkedEvidence(ca, orgId) : null) ?? evidenceMap.get(ca.id) ?? []
+        ).map((ev) => ({
           ...ev,
-          is_expired: ev.expires_at < todayIso,
+          is_expired: ev.expires_at < judgedOn,
         })),
         openScanFindings: openFindingsByControlCode.get(control.code) ?? [],
       };
@@ -1447,6 +1896,13 @@ export async function getAssessmentDetail(orgId: string, assessmentId: string) {
     domains,
     controls,
     assetSnapshots,
+    needsFreshEvidence: await loadNeedsFreshEvidence(
+      orgId,
+      assessment,
+      frameworkBundle,
+      controlAssessments,
+      evidenceMap
+    ),
   };
 }
 
@@ -1671,6 +2127,17 @@ export async function updateControlAssessment(params: {
         : controlAssessment.assigned_to,
   };
 
+  // Autosave re-sends the full answer, so only a different answer or an explicit confirm counts.
+  const answerChanged =
+    (params.input.claimed_maturity !== undefined &&
+      params.input.claimed_maturity !== controlAssessment.claimed_maturity) ||
+    (params.input.is_applicable !== undefined &&
+      params.input.is_applicable !== controlAssessment.is_applicable);
+  const stillUnconfirmed =
+    controlAssessment.carried_over_unconfirmed &&
+    !answerChanged &&
+    params.input.confirm_carried_over !== true;
+
   await recordEditor(assessment.id, params.actorUserId, "control_edit");
 
   const { scanContexts } = await loadAssetScanContextsFromSnapshots(
@@ -1700,6 +2167,7 @@ export async function updateControlAssessment(params: {
       claimed_maturity: nextState.claimed_maturity,
       contributor_note: nextState.contributor_note,
       assigned_to: nextState.assigned_to,
+      carried_over_unconfirmed: stillUnconfirmed,
       effective_maturity: evaluated.effective_maturity,
       flags_json: evaluated.flags_json,
       inherent_impact: evaluated.inherent_impact,
@@ -1909,7 +2377,7 @@ export async function submitAssessment(
   assessmentId: string,
   actorUserId: string,
   ipAddress: string | null
-): Promise<AssessmentRow> {
+): Promise<{ assessment: AssessmentRow; droppedAssets: Array<{ id: string; name: string }> }> {
   const assessment = await fetchAssessmentInOrg(orgId, assessmentId);
 
   if (assessment.status === "finalized") {
@@ -1940,6 +2408,9 @@ export async function submitAssessment(
 
   const missingApplicable: string[] = [];
   const missingNaJustification: string[] = [];
+  const unconfirmedCarriedOver = controlAssessments
+    .filter((ca) => ca.carried_over_unconfirmed)
+    .map((ca) => ca.control_id);
   for (const ca of controlAssessments) {
     if (ca.is_applicable && ca.claimed_maturity === null) {
       missingApplicable.push(ca.control_id);
@@ -1948,20 +2419,26 @@ export async function submitAssessment(
     }
   }
 
-  if (missingApplicable.length > 0 || missingNaJustification.length > 0) {
+  if (
+    missingApplicable.length > 0 ||
+    missingNaJustification.length > 0 ||
+    unconfirmedCarriedOver.length > 0
+  ) {
     throw new AppError(
       422,
       "INCOMPLETE_ASSESSMENT",
-      "All applicable controls must have claimed_maturity and all N/A controls must have na_justification",
+      "All applicable controls must have claimed_maturity, all N/A controls must have na_justification, and carried-over answers must be confirmed",
       {
         missing_claimed_maturity: missingApplicable,
         missing_na_justification: missingNaJustification,
+        unconfirmed_carried_over: unconfirmedCarriedOver,
       }
     );
   }
 
   const frameworkBundle = await loadFrameworkControls(assessment.framework_id);
   let targetControlAssessmentIds: Set<string> | undefined;
+  const droppedAssets: Array<{ id: string; name: string }> = [];
 
   if (assessment.status === "draft") {
     const { data: existingSnaps, error: snapErr } = await supabaseAdmin
@@ -1974,7 +2451,27 @@ export async function submitAssessment(
       (s) => s.source_asset_id
     );
     if (snapAssetIds.length > 0) {
-      await syncAssetSnapshots(orgId, assessment.id, snapAssetIds);
+      // An asset retired since scoping can no longer be audited; leave it out and say so.
+      const { data: assetRows, error: assetErr } = await supabaseAdmin
+        .from("organization_assets")
+        .select("id, name, status")
+        .eq("organization_id", orgId)
+        .in("id", snapAssetIds);
+      if (assetErr) throw assetErr;
+      const stillActive = new Set<string>();
+      const nameById = new Map<string, string>();
+      for (const a of (assetRows ?? []) as Array<{ id: string; name: string; status: string }>) {
+        nameById.set(a.id, a.name);
+        if (a.status === "active") stillActive.add(a.id);
+      }
+      for (const id of snapAssetIds) {
+        if (!stillActive.has(id)) droppedAssets.push({ id, name: nameById.get(id) ?? "" });
+      }
+      await syncAssetSnapshots(
+        orgId,
+        assessment.id,
+        snapAssetIds.filter((id) => stillActive.has(id))
+      );
     }
   } else {
     const unlocked = controlAssessments.filter(
@@ -2035,11 +2532,12 @@ export async function submitAssessment(
       status: result.status,
       submitted_by: actorUserId,
       submitted_at: now,
+      ...(droppedAssets.length > 0 ? { dropped_retired_assets: droppedAssets } : {}),
     },
     ipAddress,
   });
 
-  return result;
+  return { assessment: result, droppedAssets };
 }
 
 export async function reviewAssessment(
@@ -2256,6 +2754,36 @@ export async function reviewAssessment(
   return result;
 }
 
+async function freezeSnapshotFindings(
+  orgId: string,
+  snapshots: AssetSnapshotRow[],
+  scanById: Map<string, ScanRow>,
+  openFindings: ScanFindingRow[]
+): Promise<void> {
+  const findingsByAssetId = new Map<string, ScanFindingRow[]>();
+  for (const finding of openFindings) {
+    const list = findingsByAssetId.get(finding.asset_id ?? "") ?? [];
+    list.push(finding);
+    findingsByAssetId.set(finding.asset_id ?? "", list);
+  }
+  for (const snapshot of snapshots) {
+    const scan = snapshot.latest_scan_id ? scanById.get(snapshot.latest_scan_id) : undefined;
+    const { error } = await supabaseAdmin
+      .from("assessment_asset_snapshots")
+      .update({
+        snapshot_json: {
+          ...snapshot.snapshot_json,
+          open_findings: findingsByAssetId.get(snapshot.source_asset_id) ?? [],
+          latest_scan_score: scan ? toNumber(scan.score) : null,
+          latest_scan_at: scan?.scanned_at ?? null,
+        },
+      })
+      .eq("id", snapshot.id)
+      .eq("organization_id", orgId);
+    if (error) throw error;
+  }
+}
+
 export async function finalizeAssessment(
   orgId: string,
   assessmentId: string,
@@ -2294,10 +2822,8 @@ export async function finalizeAssessment(
     normalizeControlAssessment
   );
 
-  const { scanContexts } = await loadAssetScanContextsFromSnapshots(
-    assessment.id,
-    orgId
-  );
+  const { snapshots, scanById, scanContexts, openFindings } =
+    await loadAssetScanContextsFromSnapshots(assessment.id, orgId);
   const evidenceMap = await loadLinkedEvidenceMap(
     controlAssessments.map((ca) => ca.id)
   );
@@ -2406,6 +2932,7 @@ export async function finalizeAssessment(
       auditor_note: e.auditor_note,
       verified_by: e.verified_by,
       verified_at: e.verified_at,
+      uploaded_by: e.uploaded_by,
       linked_by: e.linked_by,
       linked_at: e.linked_at,
     }));
@@ -2455,10 +2982,36 @@ export async function finalizeAssessment(
     };
   });
 
+  // Freeze findings and the summary before the status flips; both writes overwrite, so a retry is safe.
+  await freezeSnapshotFindings(orgId, snapshots, scanById, openFindings);
+  const executiveSummary = buildExecutiveSummary({
+    riskTier: summary.overallRiskTier,
+    overallMaturity: summary.overallMaturity,
+    overallResidualRisk: summary.overallResidualRisk,
+    domains: domains.map((d) => ({
+      code: d.domain_code,
+      name: d.domain_name,
+      avgEffective: d.avg_effective_maturity,
+      avgTarget: d.avg_target_maturity,
+      gap: d.maturity_gap,
+    })),
+    openFindings: openFindings.map((f) => {
+      const owner = snapshots.find((s) => s.source_asset_id === f.asset_id);
+      return {
+        severity: f.severity,
+        title: f.title,
+        assetName: String(owner?.snapshot_json?.name ?? "asset"),
+      };
+    }),
+    overrideCount: finalizedControls.filter(controlHasOverride).length,
+    conflictCount: finalizedControls.filter(controlHasConflict).length,
+  });
+
   const { data: updatedAssessment, error: updateError } = await supabaseAdmin
     .from("assessments")
     .update({
       status: "finalized",
+      executive_summary: executiveSummary,
       overall_maturity: summary.overallMaturity,
       overall_residual_risk: summary.overallResidualRisk,
       overall_risk_tier: summary.overallRiskTier,
@@ -2607,7 +3160,7 @@ export async function getAuditorQueue(userId: string) {
     });
 }
 
-// Re-evaluate non-finalized control assessments by id and optionally record the acting user as an editor.
+// Re-evaluate non-finalized control assessments by id; the acting user is recorded as editor first so a failure cannot skip SoD.
 async function reevaluateControlAssessmentsById(params: {
   orgId: string;
   controlAssessmentIds: string[];
@@ -2645,6 +3198,9 @@ async function reevaluateControlAssessmentsById(params: {
   for (const raw of (assessmentRows ?? []) as AssessmentRow[]) {
     const assessment = normalizeAssessment(raw);
     if (assessment.status === "finalized") continue;
+    if (params.actorUserId) {
+      await recordEditor(assessment.id, params.actorUserId, "control_edit");
+    }
     const { allControlAssessments, frameworkBundle } =
       await reevaluateControlsForAssessment({
         orgId: params.orgId,
@@ -2658,11 +3214,36 @@ async function reevaluateControlAssessmentsById(params: {
         allControlAssessments
       );
     }
-    if (params.actorUserId) {
-      await recordEditor(assessment.id, params.actorUserId, "control_edit");
-    }
   }
 }
+
+// A scan changes what drafts that contain the asset know: point them at the newest scan and re-score computed fields only.
+registerAssetScannedHook(async ({ organizationId, assetId }) => {
+  const { data: snapshotRows, error: snapshotError } = await supabaseAdmin
+    .from("assessment_asset_snapshots")
+    .select("assessment_id")
+    .eq("organization_id", organizationId)
+    .eq("source_asset_id", assetId);
+  if (snapshotError) throw snapshotError;
+  const assessmentIds = [
+    ...new Set(((snapshotRows ?? []) as Array<{ assessment_id: string }>).map((r) => r.assessment_id)),
+  ];
+  if (assessmentIds.length === 0) return;
+
+  const { data: draftRows, error: draftError } = await supabaseAdmin
+    .from("assessments")
+    .select(ASSESSMENT_COLUMNS)
+    .eq("organization_id", organizationId)
+    .eq("status", "draft")
+    .in("id", assessmentIds);
+  if (draftError) throw draftError;
+
+  for (const raw of (draftRows ?? []) as AssessmentRow[]) {
+    const draft = normalizeAssessment(raw);
+    await refreshSnapshotScanRefs(organizationId, draft.id);
+    await reevaluateControlsForAssessment({ orgId: organizationId, assessment: draft });
+  }
+});
 
 // Re-evaluate linked non-finalized control assessments whenever evidence is verified or rejected.
 registerEvidenceVerifiedHook(async ({ organizationId, evidenceId }) => {

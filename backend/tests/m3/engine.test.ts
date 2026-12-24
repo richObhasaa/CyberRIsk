@@ -22,6 +22,7 @@ function makeAsset(overrides: Partial<AssetScanContext> = {}): AssetScanContext 
     ciaImpactScore: 4,
     latestScanAt: "2026-06-15T12:00:00Z",
     openFindings: [],
+    checkedControlCodes: ["PR.DS-02"],
     ...overrides,
   };
 }
@@ -90,6 +91,30 @@ describe("isPassingLinkedScan", () => {
         periodStart: "2026-01-01",
         isDraft: false,
       })
+    ).toBe(true);
+  });
+
+  it("returns false when the latest scan did not actually check the control", () => {
+    const input = {
+      applicableAssetTypes: ["web_app"],
+      controlCode: "PR.DS-02",
+      periodStart: "2026-01-01",
+      isDraft: false,
+    };
+    expect(
+      isPassingLinkedScan({
+        ...input,
+        inScopeAssets: [makeAsset({ checkedControlCodes: [] })],
+      })
+    ).toBe(false);
+    expect(
+      isPassingLinkedScan({
+        ...input,
+        inScopeAssets: [makeAsset({ checkedControlCodes: ["CTRL-ENC-TRANSIT"] })],
+      })
+    ).toBe(false);
+    expect(
+      isPassingLinkedScan({ ...input, inScopeAssets: [makeAsset()] })
     ).toBe(true);
   });
 
@@ -242,6 +267,7 @@ describe("evaluateControlRules", () => {
         inScopeAssets: [
           makeAsset({
             latestScanAt: "2026-06-18T10:00:00Z",
+            checkedControlCodes: ["CAA_MISSING"],
             openFindings: [
               { controlCode: "CAA_MISSING", severity: "low", status: "open" },
             ],

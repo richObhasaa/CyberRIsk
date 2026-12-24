@@ -304,6 +304,13 @@ export async function verifyEvidence(
   ipAddress: string | null
 ): Promise<EvidenceRow> {
   const existing = await fetchEvidenceInOrg(orgId, evidenceId);
+  if (existing.uploaded_by === actorUserId) {
+    throw new AppError(
+      403,
+      "SEPARATION_OF_DUTIES_VIOLATION",
+      "You uploaded this evidence, so someone else must verify or reject it"
+    );
+  }
   const now = new Date().toISOString();
 
   const { data, error } = await supabaseAdmin
