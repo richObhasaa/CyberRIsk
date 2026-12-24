@@ -2,8 +2,16 @@ import { Router, type Response } from "express";
 import { ENV } from "../../config/env";
 import { createSupabaseUserClient } from "../../db/supabase";
 import { AppError } from "../../middleware/errorHandler";
-import { authRateLimiter } from "../../middleware/rateLimit";
-import { ACCESS_COOKIE_NAME, requireAuth } from "../../middleware/requireAuth";
+import {
+  loginRateLimiter,
+  refreshRateLimiter,
+  registerRateLimiter,
+} from "../../middleware/rateLimit";
+import {
+  ACCESS_COOKIE_NAME,
+  REFRESH_COOKIE_NAME,
+  requireAuth,
+} from "../../middleware/requireAuth";
 import { validate } from "../../middleware/validate";
 import {
   loginSchema,
@@ -14,7 +22,6 @@ import {
 
 const router = Router();
 
-export const REFRESH_COOKIE_NAME = "assetra_refresh";
 const ACCESS_COOKIE_MAX_AGE_MS = 60 * 60 * 1000;
 const REFRESH_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -51,7 +58,7 @@ function clearAuthCookies(res: Response) {
 
 router.post(
   "/register",
-  authRateLimiter,
+  registerRateLimiter,
   validate({ body: registerSchema }),
   async (req, res, next) => {
     const { email, password, full_name } = req.body as RegisterInput;
@@ -101,7 +108,7 @@ router.post(
 
 router.post(
   "/login",
-  authRateLimiter,
+  loginRateLimiter,
   validate({ body: loginSchema }),
   async (req, res, next) => {
     const { email, password } = req.body as LoginInput;
@@ -139,7 +146,7 @@ router.post(
   }
 );
 
-router.post("/refresh", authRateLimiter, async (req, res, next) => {
+router.post("/refresh", refreshRateLimiter, async (req, res, next) => {
   const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
 
   if (typeof refreshToken !== "string" || refreshToken.trim().length === 0) {

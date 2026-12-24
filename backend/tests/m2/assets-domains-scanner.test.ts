@@ -6,7 +6,7 @@ import type { ScanExecutionResult } from "../../src/modules/scanner/scanner.serv
 type Row = Record<string, unknown>;
 
 interface Filter {
-  type: "eq" | "in" | "is" | "not_is" | "gt";
+  type: "eq" | "in" | "is" | "not_is" | "gt" | "neq";
   col: string;
   val: unknown;
 }
@@ -54,7 +54,10 @@ const runPassiveScanMock = vi.hoisted(() =>
       scanProfile: input.profile as ScanExecutionResult["scanProfile"],
       score: 80,
       summaryCounts: { critical: 0, high: 1, medium: 0, low: 0 },
-      observations: { tls: { available: true } },
+      observations: {
+        tls: { available: true },
+        http: { finalUrl: "https://example.com/", statusCode: 200, hops: [] },
+      },
       findings: [
         {
           findingType: "HSTS_MISSING",
@@ -90,6 +93,7 @@ function matchesFilters(row: Row, filters: Filter[]): boolean {
   return filters.every((f) => {
     const value = row[f.col];
     if (f.type === "eq") return value === f.val;
+    if (f.type === "neq") return value !== f.val;
     if (f.type === "in") return Array.isArray(f.val) && f.val.includes(value);
     if (f.type === "is") return value === f.val;
     if (f.type === "not_is") return value !== f.val;
@@ -108,6 +112,7 @@ function createQueryBuilder(table: string) {
   let wantsCount = false;
   let orderBy: { col: string; ascending: boolean } | null = null;
   let limitCount: number | null = null;
+  let rangeWindow: { from: number; to: number } | null = null;
   let cardinality: "many" | "single" | "maybeSingle" = "many";
   const filters: Filter[] = [];
 
@@ -192,6 +197,9 @@ function createQueryBuilder(table: string) {
         return ascending ? av.localeCompare(bv) : bv.localeCompare(av);
       });
     }
+    if (rangeWindow) {
+      result = result.slice(rangeWindow.from, rangeWindow.to + 1);
+    }
     if (limitCount !== null) {
       result = result.slice(0, limitCount);
     }
@@ -244,6 +252,10 @@ function createQueryBuilder(table: string) {
       filters.push({ type: "eq", col, val });
       return builder;
     },
+    neq(col: string, val: unknown) {
+      filters.push({ type: "neq", col, val });
+      return builder;
+    },
     in(col: string, val: unknown[]) {
       filters.push({ type: "in", col, val });
       return builder;
@@ -268,6 +280,10 @@ function createQueryBuilder(table: string) {
     },
     limit(count: number) {
       limitCount = count;
+      return builder;
+    },
+    range(from: number, to: number) {
+      rangeWindow = { from, to };
       return builder;
     },
     single() {
@@ -551,7 +567,10 @@ describe("M2 Task 3 — Domain Ownership, Org Asset Registry & Scan Persistence 
         scanProfile: "passive_plus_ports",
         score: 75,
         summaryCounts: { critical: 0, high: 1, medium: 0, low: 1 },
-        observations: { openPorts: [22] },
+        observations: {
+          http: { finalUrl: "https://app.example.com/", statusCode: 200, hops: [] },
+          openPorts: [22],
+        },
         findings: [
           {
             findingType: "HSTS_MISSING",

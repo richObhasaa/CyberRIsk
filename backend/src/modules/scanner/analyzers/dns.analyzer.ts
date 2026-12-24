@@ -6,6 +6,30 @@ export interface DnsObservation {
   txtRecords: string[];
   dmarcRecords: string[];
   caaRecords: unknown[];
+  // Per record type: true when the resolver gave a real answer (records or NXDOMAIN/NODATA), not a timeout or SERVFAIL.
+  answered?: { txt: boolean; dmarc: boolean; caa: boolean };
+}
+
+const DEFINITIVE_DNS_ERRORS = new Set(["ENODATA", "ENOTFOUND"]);
+
+interface DnsAttempt<T> {
+  value: T | null;
+  answered: boolean;
+}
+
+function attempt<T>(promise: Promise<T>, timeoutMs: number): Promise<DnsAttempt<T>> {
+  return withTimeout(promise, timeoutMs).then(
+    (value) => ({ value, answered: true }),
+    (err: unknown) => ({
+      value: null,
+      answered:
+        typeof err === "object" &&
+        err !== null &&
+        "code" in err &&
+        typeof err.code === "string" &&
+        DEFINITIVE_DNS_ERRORS.has(err.code),
+    })
+  );
 }
 
 const DMARC_POLICY_NONE_RE = /(?:^|;)\s*p\s*=\s*none(?:\s*;|$)/i;
@@ -101,12 +125,15 @@ export async function probeDnsHygiene(
   hostname: string,
   timeoutMs = 4000
 ): Promise<DnsObservation> {
-  const [lookupRes, txtRes, dmarcRes, caaRes] = await Promise.all([
+  const [lookupRes, txtAttempt, dmarcAttempt, caaAttempt] = await Promise.all([
     withTimeout(dnsLookup(hostname, { all: true }), timeoutMs).catch(() => null),
-    withTimeout(resolveTxt(hostname), timeoutMs).catch(() => null),
-    withTimeout(resolveTxt(`_dmarc.${hostname}`), timeoutMs).catch(() => null),
-    withTimeout(resolveCaa(hostname), timeoutMs).catch(() => null),
+    attempt(resolveTxt(hostname), timeoutMs),
+    attempt(resolveTxt(`_dmarc.${hostname}`), timeoutMs),
+    attempt(resolveCaa(hostname), timeoutMs),
   ]);
+  const txtRes = txtAttempt.value;
+  const dmarcRes = dmarcAttempt.value;
+  const caaRes = caaAttempt.value;
 
   const resolved =
     (Array.isArray(lookupRes) && lookupRes.length > 0) ||
@@ -119,5 +146,10 @@ export async function probeDnsHygiene(
     txtRecords: txtRes ? flattenTxtRecords(txtRes) : [],
     dmarcRecords: dmarcRes ? flattenTxtRecords(dmarcRes) : [],
     caaRecords: caaRes ?? [],
+    answered: {
+      txt: txtAttempt.answered,
+      dmarc: dmarcAttempt.answered,
+      caa: caaAttempt.answered,
+    },
   };
 }

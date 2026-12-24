@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
 import { supabaseAdmin } from "../../db/supabase";
 import { AppError } from "../../middleware/errorHandler";
 import { scanRateLimiter } from "../../middleware/rateLimit";
@@ -13,12 +13,14 @@ import {
 } from "../assets/asset.schemas";
 import {
   createAsset,
+  notifyAssetScanned,
   persistScanResult,
   type AssetRow,
   type ScanRow,
 } from "../assets/asset.service";
 import { writeAuditLog } from "../audit-log/auditLog.service";
 import { runPassiveScan } from "./scanner.service";
+import { isSameScanTarget } from "./targetHost";
 
 const SCAN_COLUMNS =
   "id, organization_id, asset_id, scan_profile, target_url, resolved_ip, score, summary_counts_json, observations_json, diff_from_scan_id, diff_json, triggered_by, scanned_at";
@@ -75,23 +77,38 @@ async function fetchScanById(scanId: string): Promise<ScanRow> {
 
 export const scannerRouter = Router();
 
+// The organization comes from the body here, so the member check must run before the per-organization scan limit.
+const requireBodyOrgMember: RequestHandler = async (req, _res, next) => {
+  try {
+    const { organization_id: organizationId } = req.body as QuickScanInput;
+    const membership = await getOrgMembership(req.user!.id, organizationId);
+    if (!membership) {
+      throw new AppError(
+        403,
+        "ORG_ACCESS_DENIED",
+        "You do not have access to this organization"
+      );
+    }
+    req.orgMembership = {
+      organizationId,
+      role: membership.role,
+      audienceTag: null,
+    };
+    next();
+  } catch (err) {
+    next(err);
+  }
+};
+
 scannerRouter.post(
   "/quick-scan",
   requireAuth,
-  scanRateLimiter,
   validate({ body: quickScanSchema }),
+  requireBodyOrgMember,
+  scanRateLimiter,
   async (req, res, next) => {
     try {
       const { url, organization_id: organizationId } = req.body as QuickScanInput;
-
-      const membership = await getOrgMembership(req.user!.id, organizationId);
-      if (!membership) {
-        throw new AppError(
-          403,
-          "ORG_ACCESS_DENIED",
-          "You do not have access to this organization"
-        );
-      }
 
       // Quick-scan is strictly passive_only and never probes TCP ports.
       const result = await runPassiveScan({
@@ -210,6 +227,13 @@ scannerRouter.post(
             "Retired assets cannot be linked to new scans"
           );
         }
+        if (!isSameScanTarget(asset.url, scan.target_url)) {
+          throw new AppError(
+            422,
+            "SCAN_TARGET_MISMATCH",
+            "This scan checked a different address than the asset's address, so it cannot be attached to it"
+          );
+        }
       } else {
         asset = await createAsset(
           scan.organization_id,
@@ -262,6 +286,8 @@ scannerRouter.post(
         after: { asset_id: asset.id, created_asset: createdAsset },
         ipAddress: req.ip ?? null,
       });
+
+      await notifyAssetScanned({ organizationId: scan.organization_id, assetId: asset.id });
 
       res.status(201).json({
         success: true,

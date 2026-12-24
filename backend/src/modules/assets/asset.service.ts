@@ -1,3 +1,4 @@
+import { selectAllPages } from "../../db/paginate";
 import { supabaseAdmin } from "../../db/supabase";
 import {
   computeScanDiff,
@@ -7,6 +8,9 @@ import {
 } from "../../engine/scan.diff";
 import { AppError } from "../../middleware/errorHandler";
 import { writeAuditLog } from "../audit-log/auditLog.service";
+import { isScanConclusiveForFinding } from "../scanner/conclusive";
+import { isSameScanTarget } from "../scanner/targetHost";
+import { FINDING_CONTROL_MAP } from "../scanner/controlMap";
 import {
   runPassiveScan,
   type ScanExecutionResult,
@@ -16,6 +20,9 @@ import type { CreateAssetInput, UpdateAssetInput } from "./asset.schemas";
 
 export type CiaLevel = "low" | "medium" | "high";
 export type AssetStatus = "active" | "retired";
+
+const ID_CHUNK = 50;
+const LATEST_SCAN_BATCH = 10;
 
 const CIA_SCORE_MAP: Record<CiaLevel, number> = {
   low: 1,
@@ -151,7 +158,7 @@ export async function getVerifiedDomains(orgId: string): Promise<string[]> {
   return ((data ?? []) as Array<{ domain: string }>).map((row) => row.domain);
 }
 
-async function fetchAssetInOrg(orgId: string, assetId: string): Promise<AssetRow> {
+export async function fetchAssetInOrg(orgId: string, assetId: string): Promise<AssetRow> {
   const { data, error } = await supabaseAdmin
     .from("organization_assets")
     .select(ASSET_COLUMNS)
@@ -201,6 +208,7 @@ export async function persistScanResult(params: {
   if (scanError || !scanData) {
     throw scanError ?? new Error("Failed to persist scan");
   }
+  const savedScanId = (scanData as ScanRow).id;
 
   const scan = scanData as ScanRow;
   let findings: FindingRow[] = [];
@@ -226,6 +234,12 @@ export async function persistScanResult(params: {
       .select(FINDING_COLUMNS);
 
     if (findingsError) {
+      // A scan without its findings would read as a clean scan, so it must not stay behind.
+      await supabaseAdmin
+        .from("asset_scans")
+        .delete()
+        .eq("id", savedScanId)
+        .eq("organization_id", organizationId);
       throw findingsError;
     }
 
@@ -233,6 +247,32 @@ export async function persistScanResult(params: {
   }
 
   return { scan, findings };
+}
+
+// One newest-scan row per asset; a single select over all scans would stop at the 1000-row cap.
+export async function fetchLatestScanPerAsset<T>(
+  orgId: string,
+  assetIds: string[],
+  columns: string
+): Promise<Map<string, T>> {
+  const latestByAsset = new Map<string, T>();
+  for (let i = 0; i < assetIds.length; i += LATEST_SCAN_BATCH) {
+    await Promise.all(
+      assetIds.slice(i, i + LATEST_SCAN_BATCH).map(async (assetId) => {
+        const { data, error } = await supabaseAdmin
+          .from("asset_scans")
+          .select(columns)
+          .eq("organization_id", orgId)
+          .eq("asset_id", assetId)
+          .order("scanned_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (error) throw error;
+        if (data) latestByAsset.set(assetId, data as T);
+      })
+    );
+  }
+  return latestByAsset;
 }
 
 export async function listAssets(orgId: string, status?: AssetStatus) {
@@ -261,26 +301,11 @@ export async function listAssets(orgId: string, status?: AssetStatus) {
   const verifiedDomains = await getVerifiedDomains(orgId);
   const assetIds = assets.map((a) => a.id);
 
-  const { data: scanRows, error: scanError } = await supabaseAdmin
-    .from("asset_scans")
-    .select(
-      "id, asset_id, scan_profile, target_url, score, summary_counts_json, diff_from_scan_id, diff_json, scanned_at"
-    )
-    .eq("organization_id", orgId)
-    .in("asset_id", assetIds)
-    .order("scanned_at", { ascending: false });
-
-  if (scanError) {
-    throw scanError;
-  }
-
-  const latestScanByAsset = new Map<string, Record<string, unknown>>();
-  for (const scan of (scanRows ?? []) as Array<Record<string, unknown>>) {
-    const assetId = scan.asset_id as string | null;
-    if (assetId && !latestScanByAsset.has(assetId)) {
-      latestScanByAsset.set(assetId, scan);
-    }
-  }
+  const latestScanByAsset = await fetchLatestScanPerAsset<Record<string, unknown>>(
+    orgId,
+    assetIds,
+    "id, asset_id, scan_profile, target_url, score, summary_counts_json, diff_from_scan_id, diff_json, scanned_at"
+  );
 
   return assets.map((asset) => {
     const host = asset.url
@@ -484,6 +509,81 @@ export async function listAssetScans(orgId: string, assetId: string): Promise<Sc
   return (data ?? []) as ScanRow[];
 }
 
+export interface AssetScannedEvent {
+  organizationId: string;
+  assetId: string;
+}
+
+export type AssetScannedHook = (event: AssetScannedEvent) => Promise<void> | void;
+
+const assetScannedHooks: AssetScannedHook[] = [];
+
+export function registerAssetScannedHook(fn: AssetScannedHook): () => void {
+  assetScannedHooks.push(fn);
+  return () => {
+    const idx = assetScannedHooks.indexOf(fn);
+    if (idx >= 0) assetScannedHooks.splice(idx, 1);
+  };
+}
+
+// The scan is already saved, so a failing hook is logged and never fails the request.
+export async function notifyAssetScanned(event: AssetScannedEvent): Promise<void> {
+  for (const hook of assetScannedHooks) {
+    try {
+      await hook(event);
+    } catch (err) {
+      console.error("[Assetra] asset scanned hook failed", event.assetId, err);
+    }
+  }
+}
+
+// A scan of one address cannot clear findings that an earlier scan recorded for another address.
+async function resolveFindingsOfSameTarget(params: {
+  orgId: string;
+  assetId: string;
+  newScanId: string;
+  targetUrl: string;
+  types: string[];
+}): Promise<void> {
+  const open = await selectAllPages<{ id: string; scan_id: string }>((from, to) =>
+    supabaseAdmin
+      .from("asset_scan_findings")
+      .select("id, scan_id")
+      .eq("organization_id", params.orgId)
+      .eq("asset_id", params.assetId)
+      .eq("status", "open")
+      .neq("scan_id", params.newScanId)
+      .in("finding_type", params.types)
+      .order("id")
+      .range(from, to)
+  );
+  if (open.length === 0) return;
+
+  const scanIds = [...new Set(open.map((f) => f.scan_id))];
+  const sameTargetScanIds = new Set<string>();
+  for (let i = 0; i < scanIds.length; i += ID_CHUNK) {
+    const { data, error } = await supabaseAdmin
+      .from("asset_scans")
+      .select("id, target_url")
+      .eq("organization_id", params.orgId)
+      .in("id", scanIds.slice(i, i + ID_CHUNK));
+    if (error) throw error;
+    for (const row of (data ?? []) as Array<{ id: string; target_url: string | null }>) {
+      if (isSameScanTarget(row.target_url, params.targetUrl)) sameTargetScanIds.add(row.id);
+    }
+  }
+
+  const resolvableIds = open.filter((f) => sameTargetScanIds.has(f.scan_id)).map((f) => f.id);
+  for (let i = 0; i < resolvableIds.length; i += ID_CHUNK) {
+    const { error } = await supabaseAdmin
+      .from("asset_scan_findings")
+      .update({ status: "resolved" })
+      .eq("organization_id", params.orgId)
+      .in("id", resolvableIds.slice(i, i + ID_CHUNK));
+    if (error) throw error;
+  }
+}
+
 export async function scanAsset(
   orgId: string,
   assetId: string,
@@ -573,10 +673,17 @@ export async function scanAsset(
     title: finding.title,
   }));
 
-  const diff = computeScanDiff(
+  const isConclusive = (findingType: string) =>
+    isScanConclusiveForFinding(findingType, result.observations, profile);
+
+  const rawDiff = computeScanDiff(
     { score: result.score, findings: currentDiffable },
     previousForDiff
   );
+  const diff: ScanDiffResult = {
+    ...rawDiff,
+    resolvedFindings: rawDiff.resolvedFindings.filter((f) => isConclusive(f.findingType)),
+  };
 
   const { scan, findings } = await persistScanResult({
     organizationId: orgId,
@@ -588,46 +695,18 @@ export async function scanAsset(
 
   // Only resolve prior open findings AFTER the new scan and findings persist cleanly.
   const currentFindingTypes = new Set(currentDiffable.map((f) => f.findingType));
-  const { data: openFindings, error: openFindingsError } = await supabaseAdmin
-    .from("asset_scan_findings")
-    .select("id, scan_id, finding_type, control_code")
-    .eq("organization_id", orgId)
-    .eq("asset_id", assetId)
-    .eq("status", "open");
+  const resolvableTypes = Object.keys(FINDING_CONTROL_MAP).filter(
+    (type) => !currentFindingTypes.has(type) && isConclusive(type)
+  );
 
-  if (openFindingsError) {
-    throw openFindingsError;
-  }
-
-  const resolvedIds = (
-    (openFindings ?? []) as Array<{
-      id: string;
-      scan_id: string;
-      finding_type: string;
-      control_code: string;
-    }>
-  )
-    .filter((row) => {
-      if (row.scan_id === scan.id) return false;
-      if (currentFindingTypes.has(row.finding_type)) return false;
-      // Do not auto-resolve prior port-scan findings during a narrower passive_only scan.
-      if (profile === "passive_only" && row.control_code === "CTRL-NET-EXPOSURE") {
-        return false;
-      }
-      return true;
-    })
-    .map((row) => row.id);
-
-  if (resolvedIds.length > 0) {
-    const { error: resolveError } = await supabaseAdmin
-      .from("asset_scan_findings")
-      .update({ status: "resolved" })
-      .in("id", resolvedIds)
-      .eq("organization_id", orgId);
-
-    if (resolveError) {
-      throw resolveError;
-    }
+  if (resolvableTypes.length > 0) {
+    await resolveFindingsOfSameTarget({
+      orgId,
+      assetId,
+      newScanId: scan.id,
+      targetUrl: scan.target_url,
+      types: resolvableTypes,
+    });
   }
 
   await writeAuditLog({
@@ -646,6 +725,8 @@ export async function scanAsset(
     },
     ipAddress,
   });
+
+  await notifyAssetScanned({ organizationId: orgId, assetId });
 
   return { domainVerified, scan, findings, diff };
 }

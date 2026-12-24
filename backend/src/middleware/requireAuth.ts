@@ -22,8 +22,9 @@ declare global {
 }
 
 export const ACCESS_COOKIE_NAME = "assetra_access";
+export const REFRESH_COOKIE_NAME = "assetra_refresh";
 
-function extractToken(req: Parameters<RequestHandler>[0]): string | null {
+export function extractAccessToken(req: Parameters<RequestHandler>[0]): string | null {
   const cookieToken = req.cookies?.[ACCESS_COOKIE_NAME];
   if (typeof cookieToken === "string" && cookieToken.trim().length > 0) {
     return cookieToken.trim();
@@ -41,7 +42,7 @@ function extractToken(req: Parameters<RequestHandler>[0]): string | null {
 }
 
 export const requireAuth: RequestHandler = async (req, _res, next) => {
-  const token = extractToken(req);
+  const token = extractAccessToken(req);
   if (!token) {
     next(new AppError(401, "UNAUTHORIZED", "Authentication required"));
     return;
