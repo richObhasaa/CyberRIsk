@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -11,14 +11,26 @@ import {
   Globe,
   ListChecks,
   Plus,
+  RefreshCw,
   Server,
   ShieldCheck,
   Users,
-  X,
 } from "lucide-react";
+import Modal from "../components/Modal";
 import ProtectedRoute from "../components/ProtectedRoute";
 import { useOrg } from "../context/OrgContext";
-import { ApiError, orgApi } from "../lib/apiClient";
+import {
+  ApiError,
+  dashboardApi,
+  orgApi,
+  type OrgDashboard,
+  type OrgRole,
+  type PoamPriority,
+} from "../lib/apiClient";
+import {
+  POAM_PRIORITY_BADGE,
+  POAM_PRIORITY_LABEL,
+} from "../lib/poamUi";
 import { SelectInput, TextInput } from "../components/formComponents";
 
 const ROLE_BADGE_STYLES: Record<string, string> = {
@@ -42,16 +54,6 @@ const EMPLOYEE_RANGE_OPTIONS = [
   { label: "51–200", value: "51-200" },
   { label: "201–1000", value: "201-1000" },
   { label: "1000+", value: "1000+" },
-];
-
-const UPCOMING_MODULES = [
-  {
-    title: "POA&M Tracker",
-    milestone: "M4",
-    description:
-      "Prioritize remediation milestones, assign owners, and track closure deadlines.",
-    icon: ListChecks,
-  },
 ];
 
 function CreateOrgForm({
@@ -146,6 +148,247 @@ function CreateOrgForm({
         </button>
       </div>
     </form>
+  );
+}
+
+const PRIORITIES: PoamPriority[] = ["critical", "high", "medium", "low"];
+
+function errorText(err: unknown): string {
+  return err instanceof ApiError
+    ? err.message
+    : err instanceof Error
+      ? err.message
+      : "Failed to load the overview.";
+}
+
+function StatTile({
+  href,
+  label,
+  value,
+  hint,
+  tone = "default",
+}: {
+  href: string;
+  label: string;
+  value: string;
+  hint?: string;
+  tone?: "default" | "warn";
+}) {
+  return (
+    <Link
+      href={href}
+      className={`group rounded-2xl border p-4 transition-colors flex flex-col gap-1 ${
+        tone === "warn"
+          ? "border-red-500/40 bg-red-500/[0.07] hover:bg-red-500/[0.12]"
+          : "border-white/10 bg-white/[0.03] hover:border-[#B19EEF]/40"
+      }`}
+    >
+      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+        {label}
+      </span>
+      <span className="text-3xl font-bold tabular-nums text-white">{value}</span>
+      {hint && <span className="text-[11px] text-gray-500">{hint}</span>}
+    </Link>
+  );
+}
+
+function LiveOverview({ orgId, role }: { orgId: string; role: OrgRole | null }) {
+  const [data, setData] = useState<OrgDashboard | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Remounted per organization; this guards responses that land after unmount
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await dashboardApi.get(orgId);
+      if (aliveRef.current) setData(res);
+    } catch (err) {
+      if (aliveRef.current) setError(errorText(err));
+    } finally {
+      if (aliveRef.current) setLoading(false);
+    }
+  }, [orgId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const showReviews =
+    role === "auditor" || role === "org_admin" || role === "security_lead";
+  const reviewsHref = role === "auditor" ? "/auditor" : "/assessments";
+
+  return (
+    <section className="space-y-4" aria-label="Organization overview">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold text-white">Overview</h2>
+        <button
+          type="button"
+          onClick={() => void load()}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-white/[0.08] disabled:opacity-50 cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+          Refresh
+        </button>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-200"
+        >
+          {error}
+        </div>
+      )}
+
+      {!data ? (
+        !error && (
+          <div className="rounded-2xl border border-white/10 bg-[#0a0d14]/80 p-8 text-center text-sm text-gray-400">
+            Loading overview...
+          </div>
+        )
+      ) : (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+            <StatTile
+              href="/assets"
+              label="Active assets"
+              value={String(data.assets.active)}
+            />
+            <StatTile
+              href="/assets"
+              label="Average scan score"
+              value={
+                data.scans.latestAverageScore === null
+                  ? "No scans"
+                  : Number(data.scans.latestAverageScore).toFixed(1)
+              }
+              hint={`Latest scan of ${data.scans.assetsWithScan} of ${data.assets.active} active assets`}
+            />
+            <StatTile
+              href="/assessments"
+              label="Active assessments"
+              value={String(data.assessments.active)}
+              hint="Draft, submitted or in revision"
+            />
+            <StatTile
+              href="/assessments"
+              label="Finalized assessments"
+              value={String(data.assessments.finalized)}
+              hint="Reports are on the assessments page"
+            />
+            {showReviews && (
+              <StatTile
+                href={reviewsHref}
+                label="Pending auditor reviews"
+                value={String(data.pendingAuditorReviews)}
+                hint="Submitted and waiting for review"
+              />
+            )}
+            <StatTile
+              href="/poam"
+              label="Overdue remediation items"
+              value={String(data.poam.overdue)}
+              hint="Active items past their due date"
+              tone={data.poam.overdue > 0 ? "warn" : "default"}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white flex items-center gap-1.5">
+                  <ListChecks className="w-4 h-4 text-[#B19EEF]" />
+                  Open remediation items by priority
+                </h3>
+                <Link
+                  href="/poam"
+                  className="text-xs text-[#B19EEF] hover:underline"
+                >
+                  Open tracker
+                </Link>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {PRIORITIES.map((p) => (
+                  <Link
+                    key={p}
+                    href="/poam"
+                    className={`rounded-xl border px-3 py-2 ${POAM_PRIORITY_BADGE[p]}`}
+                  >
+                    <div className="text-[10px] font-semibold uppercase tracking-wider">
+                      {POAM_PRIORITY_LABEL[p]}
+                    </div>
+                    <div className="text-2xl font-bold tabular-nums">
+                      {data.poam.openByPriority[p] ?? 0}
+                    </div>
+                  </Link>
+                ))}
+              </div>
+              <p className="text-[11px] text-gray-500">
+                Counts items that are open, in progress or waiting for
+                verification.
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white flex items-center gap-1.5">
+                  <Server className="w-4 h-4 text-[#B19EEF]" />
+                  Recent scans
+                </h3>
+                <Link
+                  href="/assets"
+                  className="text-xs text-[#B19EEF] hover:underline"
+                >
+                  Open assets
+                </Link>
+              </div>
+              {data.scans.recent.length === 0 ? (
+                <p className="text-xs text-gray-500">
+                  No scans yet. Run a scan from the asset registry.
+                </p>
+              ) : (
+                <ul className="divide-y divide-white/[0.06]">
+                  {data.scans.recent.map((scan) => (
+                    <li
+                      key={scan.id}
+                      className="flex items-center justify-between gap-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-white truncate">
+                          {scan.asset_id === null
+                            ? "Quick scan"
+                            : (scan.asset_name ?? "Asset no longer available")}
+                        </div>
+                        <div className="text-[11px] text-gray-500 font-mono">
+                          {scan.scanned_at.slice(0, 16).replace("T", " ")} UTC ·{" "}
+                          {scan.scan_profile === "passive_plus_ports"
+                            ? "passive + ports"
+                            : "passive"}
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-gray-200">
+                        Score {Number(scan.score).toFixed(0)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -255,13 +498,20 @@ function DashboardContent() {
               </div>
             </div>
 
-            {/* M1 Quick Actions */}
+            {activeOrg && (
+              <LiveOverview
+                key={activeOrg.id}
+                orgId={activeOrg.id}
+                role={role}
+              />
+            )}
+
+            {/* Quick Actions */}
             <section className="space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-lg font-semibold text-white">
                   Quick Actions
                 </h2>
-                <span className="text-xs text-gray-500">Available now</span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -440,74 +690,21 @@ function DashboardContent() {
               </div>
             </section>
 
-            {/* M2–M4 Upcoming Modules */}
-            <section className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-semibold text-white">
-                  Upcoming Workspace Modules
-                </h2>
-                <span className="text-xs text-gray-500">Roadmap M2–M4</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {UPCOMING_MODULES.map((mod) => {
-                  const Icon = mod.icon;
-                  return (
-                    <div
-                      key={mod.title}
-                      className="rounded-2xl border border-white/[0.06] bg-white/[0.015] p-5 opacity-75"
-                    >
-                      <div className="flex items-start justify-between mb-3">
-                        <div className="w-9 h-9 rounded-lg bg-white/[0.05] text-gray-400 flex items-center justify-center">
-                          <Icon className="w-4 h-4" />
-                        </div>
-                        <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
-                          {mod.milestone} · Upcoming
-                        </span>
-                      </div>
-                      <h3 className="text-sm font-semibold text-gray-200 mb-1">
-                        {mod.title}
-                      </h3>
-                      <p className="text-xs text-gray-500 leading-relaxed">
-                        {mod.description}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
           </div>
         )}
       </div>
 
       {/* New Organization Modal */}
       {showNewOrgModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="new-org-title"
+        <Modal
+          title="Create New Organization"
+          onClose={() => setShowNewOrgModal(false)}
         >
-          <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0a0d14] p-6 shadow-2xl">
-            <div className="flex items-center justify-between mb-5">
-              <h2 id="new-org-title" className="text-lg font-bold text-white">
-                Create New Organization
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowNewOrgModal(false)}
-                className="text-gray-400 hover:text-white transition-colors cursor-pointer"
-                aria-label="Close modal"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <CreateOrgForm
-              onCreated={handleOrgCreated}
-              onCancel={() => setShowNewOrgModal(false)}
-            />
-          </div>
-        </div>
+          <CreateOrgForm
+            onCreated={handleOrgCreated}
+            onCancel={() => setShowNewOrgModal(false)}
+          />
+        </Modal>
       )}
 
       <div className="hidden md:block pointer-events-none absolute inset-x-0 bottom-0 h-80 bg-gradient-to-t from-[#B19EEF]/15 to-transparent" />

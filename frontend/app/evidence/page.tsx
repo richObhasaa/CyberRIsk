@@ -98,7 +98,7 @@ function formatUploadError(err: unknown): string {
 }
 
 function EvidenceVaultContent() {
-  const { activeOrg, role } = useOrg();
+  const { activeOrg, role, user } = useOrg();
   const canUpload =
     role === "org_admin" || role === "security_lead" || role === "contributor";
   const canDelete = role === "org_admin" || role === "security_lead";
@@ -717,9 +717,11 @@ function EvidenceVaultContent() {
                                     <button
                                       type="button"
                                       onClick={() => void handleVerify(item)}
+                                      title={item.uploaded_by === user?.id ? "You uploaded this file, so another auditor has to verify or reject it." : undefined}
                                       disabled={
                                         verifyingId === item.id ||
-                                        item.auditor_status === "verified"
+                                        item.auditor_status === "verified" ||
+                                        item.uploaded_by === user?.id
                                       }
                                       className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
                                     >
@@ -733,12 +735,18 @@ function EvidenceVaultContent() {
                                         setRejectNote(item.auditor_note ?? "");
                                         setRejectError(null);
                                       }}
-                                      disabled={verifyingId === item.id}
+                                      title={item.uploaded_by === user?.id ? "You uploaded this file, so another auditor has to verify or reject it." : undefined}
+                                      disabled={verifyingId === item.id || item.uploaded_by === user?.id}
                                       className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 bg-red-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-40 cursor-pointer"
                                     >
                                       <XCircle className="w-3 h-3" />
                                       Reject
                                     </button>
+                                    {item.uploaded_by === user?.id && (
+                                      <span className="text-[10px] text-gray-400 max-w-[180px]">
+                                        You uploaded this file, so another auditor has to verify or reject it.
+                                      </span>
+                                    )}
                                   </>
                                 )}
 

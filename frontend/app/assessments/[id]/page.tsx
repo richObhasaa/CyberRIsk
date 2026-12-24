@@ -9,11 +9,13 @@ import {
   ArrowLeft,
   CheckCircle2,
   FileBarChart2,
+  FileWarning,
   RefreshCw,
   Send,
   ShieldCheck,
 } from "lucide-react";
 import ProtectedRoute from "../../components/ProtectedRoute";
+import RenewalList from "../../components/RenewalList";
 import { useOrg } from "../../context/OrgContext";
 import {
   ApiError,
@@ -24,6 +26,8 @@ import {
   type AssessmentDomainResult,
   type AssessmentStatus,
   type AssessmentSummary,
+  type ControlAssessmentRecord,
+  type NeedsFreshEvidenceEntry,
   type OrgAsset,
   type SaveControlPayload,
 } from "../../lib/apiClient";
@@ -61,6 +65,55 @@ const STATUS_BADGE: Record<AssessmentStatus, { label: string; cls: string }> = {
 
 type RoleFilter = "all" | "mine" | "technical" | "governance" | "business";
 
+function isUnconfirmed(c: AssessmentControlItem): boolean {
+  return c.controlAssessment.carried_over_unconfirmed === true;
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+function listCodes(ids: unknown, codeById: Map<string, string>): string {
+  if (!Array.isArray(ids)) return "";
+  return ids
+    .filter((id): id is string => typeof id === "string")
+    .map((id) => codeById.get(id) ?? id)
+    .join(", ");
+}
+
+// Plain-words text for the 422 the server returns when submit is blocked
+function describeSubmitError(
+  err: unknown,
+  controls: AssessmentControlItem[]
+): string {
+  if (!(err instanceof ApiError)) return "Failed to submit assessment.";
+  const d = err.details;
+  if (err.code !== "INCOMPLETE_ASSESSMENT" || !d || typeof d !== "object") {
+    return `${err.code}: ${err.message}`;
+  }
+  const codeById = new Map(controls.map((c) => [c.id, c.code]));
+  const details = d as Record<string, unknown>;
+  const parts: string[] = [];
+  const add = (key: string, text: string) => {
+    const ids = details[key];
+    if (Array.isArray(ids) && ids.length > 0) {
+      parts.push(`${text}: ${listCodes(ids, codeById)}.`);
+    }
+  };
+  add(
+    "unconfirmed_carried_over",
+    "These carried-over controls still need to be confirmed (press Confirm, or change the answer)"
+  );
+  add("missing_claimed_maturity", "These controls have no answer yet");
+  add(
+    "missing_na_justification",
+    "These Not Applicable controls need a justification"
+  );
+  return parts.length > 0
+    ? `The assessment was not submitted. ${parts.join(" ")}`
+    : `${err.code}: ${err.message}`;
+}
+
 function isControlAnswered(c: AssessmentControlItem): boolean {
   const ca = c.controlAssessment;
   if (!ca.is_applicable) {
@@ -78,6 +131,8 @@ interface SaveEntry {
   rev: number;
   savedRev: number;
   inFlight: boolean;
+  // Sticky until a save that carried it succeeds; edits replace payload but never this
+  confirm: boolean;
   error: string | null;
   reported: string | null;
   timer: ReturnType<typeof setTimeout> | null;
@@ -93,14 +148,26 @@ function WorkspaceContent() {
   const { user, activeOrg, role } = useOrg();
 
   const isLeadOrAdmin = role === "org_admin" || role === "security_lead";
-  const canEditRole =
-    role === "org_admin" || role === "security_lead" || role === "contributor";
+  // Same rule as the server's contributor check
+  function canEditControl(item: AssessmentControlItem): boolean {
+    if (role === "org_admin" || role === "security_lead") return true;
+    if (role !== "contributor") return false;
+    const assignedTo = item.controlAssessment.assigned_to;
+    const tag = activeOrg?.audience_tag ?? null;
+    return (
+      (user?.id != null && assignedTo === user.id) ||
+      (tag !== null && tag === item.audience_tag) ||
+      (assignedTo === null && tag === null)
+    );
+  }
 
   const [assessment, setAssessment] = useState<AssessmentSummary | null>(null);
   const [domains, setDomains] = useState<AssessmentDomainResult[]>([]);
   const [controls, setControls] = useState<AssessmentControlItem[]>([]);
   const [assetSnapshots, setAssetSnapshots] = useState<AssessmentAssetSnapshot[]>([]);
+  const [needsFresh, setNeedsFresh] = useState<NeedsFreshEvidenceEntry[]>([]);
   const [activeAssets, setActiveAssets] = useState<OrgAsset[]>([]);
+  const [activeAssetsLoaded, setActiveAssetsLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -118,26 +185,54 @@ function WorkspaceContent() {
   const visibleRef = useRef(new Set<string>());
   const [saveView, setSaveView] = useState<Record<string, ControlSaveView>>({});
 
+  // The page is remounted per organization and assessment; seq drops superseded or late loads
+  const aliveRef = useRef(true);
+  const loadSeq = useRef(0);
+  // Records returned by saves, so an older load response cannot put an older answer back
+  const saveCounter = useRef(0);
+  const savedRecords = useRef(
+    new Map<string, { record: ControlAssessmentRecord; n: number }>()
+  );
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
   const loadWorkspace = useCallback(async () => {
     if (!activeOrg?.id || !assessmentId) return;
+    const seq = ++loadSeq.current;
+    const current = () => aliveRef.current && seq === loadSeq.current;
+    const startedAt = saveCounter.current;
     setLoading(true);
     setError(null);
     try {
       const [res, assetsRes] = await Promise.all([
         assessmentApi.get(activeOrg.id, assessmentId),
-        assetApi.list(activeOrg.id, "active").catch(() => ({
-          success: true,
-          assets: [] as OrgAsset[],
-        })),
+        assetApi.list(activeOrg.id, "active").catch(() => null),
       ]);
+      if (!current()) return;
       setAssessment(res.assessment);
+      setNeedsFresh(
+        Array.isArray(res.needsFreshEvidence) ? res.needsFreshEvidence : []
+      );
       setDomains(Array.isArray(res.domains) ? res.domains : []);
-      setControls(Array.isArray(res.controls) ? res.controls : []);
+      setControls(
+        (Array.isArray(res.controls) ? res.controls : []).map((c) => {
+          const saved = savedRecords.current.get(c.id);
+          return saved && saved.n > startedAt
+            ? { ...c, controlAssessment: saved.record }
+            : c;
+        })
+      );
       setAssetSnapshots(
         Array.isArray(res.assetSnapshots) ? res.assetSnapshots : []
       );
-      setActiveAssets(Array.isArray(assetsRes.assets) ? assetsRes.assets : []);
+      setActiveAssets(assetsRes && Array.isArray(assetsRes.assets) ? assetsRes.assets : []);
+      setActiveAssetsLoaded(assetsRes !== null);
     } catch (err) {
+      if (!current()) return;
       setError(
         err instanceof ApiError
           ? `${err.code}: ${err.message}`
@@ -146,7 +241,7 @@ function WorkspaceContent() {
             : "Failed to load assessment workspace."
       );
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   }, [activeOrg?.id, assessmentId]);
 
@@ -164,6 +259,7 @@ function WorkspaceContent() {
       const unverified = domainRows.filter((c) =>
         (c.controlAssessment.flags_json ?? []).includes("UNVERIFIED_CLAIM")
       ).length;
+      const unconfirmed = domainRows.filter(isUnconfirmed).length;
       const result = domains.find((d) => d.domain_code === meta.code);
       return {
         ...meta,
@@ -172,6 +268,7 @@ function WorkspaceContent() {
         answered,
         conflicts,
         unverified,
+        unconfirmed,
       };
     });
   }, [controls, domains]);
@@ -207,6 +304,11 @@ function WorkspaceContent() {
     [controls]
   );
 
+  const unconfirmedCount = useMemo(
+    () => controls.filter(isUnconfirmed).length,
+    [controls]
+  );
+
   const unsavedCount = Object.values(saveView).filter(
     (v) =>
       v.orgId === activeOrg?.id &&
@@ -220,7 +322,23 @@ function WorkspaceContent() {
     (assessment.status === "draft" ||
       assessment.status === "revision_required") &&
     allAnswered &&
+    unconfirmedCount === 0 &&
     unsavedCount === 0;
+
+  const submitBlockers: string[] = [];
+  if (unsavedCount > 0) {
+    submitBlockers.push("Wait for pending saves to finish.");
+  }
+  if (unconfirmedCount > 0) {
+    submitBlockers.push(
+      `${plural(unconfirmedCount, "carried-over control still needs", "carried-over controls still need")} to be confirmed. Press Confirm on each one, or change its answer.`
+    );
+  }
+  if (!allAnswered) {
+    submitBlockers.push(
+      "Answer all applicable controls (and justify N/A controls) before submitting."
+    );
+  }
 
   const canEditScoping =
     isLeadOrAdmin && assessment?.status === "draft";
@@ -250,6 +368,7 @@ function WorkspaceContent() {
         phase,
         error: e.error,
         payload: e.payload,
+        confirming: e.confirm,
       },
     }));
   }, []);
@@ -262,7 +381,10 @@ function WorkspaceContent() {
       try {
         while (e.rev > e.savedRev) {
           const sentRev = e.rev;
-          const sending = e.payload;
+          const sentConfirm = e.confirm;
+          const sending: SaveControlPayload = sentConfirm
+            ? { ...e.payload, confirm_carried_over: true }
+            : e.payload;
           e.error = null;
           publishSave(e);
           try {
@@ -273,6 +395,7 @@ function WorkspaceContent() {
               sending
             );
             e.savedRev = sentRev;
+            if (sentConfirm) e.confirm = false;
             if (e.reported) {
               const reported = e.reported;
               e.reported = null;
@@ -280,6 +403,10 @@ function WorkspaceContent() {
             }
             const scope = scopeRef.current;
             if (scope.orgId === e.orgId && scope.assessmentId === e.assessmentId) {
+              savedRecords.current.set(e.controlId, {
+                record: res.controlAssessment,
+                n: ++saveCounter.current,
+              });
               setControls((prev) =>
                 prev.map((c) =>
                   c.id === e.controlId
@@ -335,7 +462,11 @@ function WorkspaceContent() {
     [flushEntry]
   );
 
-  function handleEditControl(controlId: string, payload: SaveControlPayload) {
+  function queueEdit(
+    controlId: string,
+    payload: SaveControlPayload,
+    confirm: boolean
+  ) {
     if (!assessment) return;
     const key = saveKey(assessment.organization_id, assessment.id, controlId);
     const entry: SaveEntry = queueRef.current.get(key) ?? {
@@ -347,6 +478,7 @@ function WorkspaceContent() {
       rev: 0,
       savedRev: 0,
       inFlight: false,
+      confirm: false,
       error: null,
       reported: null,
       timer: null,
@@ -355,12 +487,27 @@ function WorkspaceContent() {
     entry.payload = payload;
     entry.rev += 1;
     entry.error = null;
+    if (confirm) entry.confirm = true;
     if (entry.timer) clearTimeout(entry.timer);
-    entry.timer = setTimeout(() => {
-      entry.timer = null;
-      void runSave(entry);
-    }, 500);
+    entry.timer = null;
     publishSave(entry);
+    if (confirm) {
+      // No debounce; if a request is already in flight the loop sends this next
+      void runSave(entry);
+    } else {
+      entry.timer = setTimeout(() => {
+        entry.timer = null;
+        void runSave(entry);
+      }, 500);
+    }
+  }
+
+  function handleEditControl(controlId: string, payload: SaveControlPayload) {
+    queueEdit(controlId, payload, false);
+  }
+
+  function handleConfirmControl(controlId: string, payload: SaveControlPayload) {
+    queueEdit(controlId, payload, true);
   }
 
   function handleRetryControl(controlId: string) {
@@ -409,23 +556,26 @@ function WorkspaceContent() {
   }
 
   async function handleSubmitForReview() {
-    if (!activeOrg?.id || !assessmentId || unsavedCount > 0) return;
+    if (!activeOrg?.id || !assessmentId || !canSubmit) return;
     setError(null);
     setNotice(null);
     setSubmitting(true);
     try {
       const res = await assessmentApi.submit(activeOrg.id, assessmentId);
       setAssessment(res.assessment);
+      const dropped = Array.isArray(res.dropped_assets) ? res.dropped_assets : [];
       setNotice(
-        "Assessment submitted for independent auditor review. Asset snapshots are now frozen."
+        "Assessment submitted for independent auditor review. Asset snapshots are now frozen." +
+          (dropped.length > 0
+            ? ` These assets were retired since scoping and were left out of the audit: ${dropped.map((a) => a.name || a.id).join(", ")}.`
+            : "")
       );
       await loadWorkspace();
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? `${err.code}: ${err.message}`
-          : "Failed to submit assessment."
-      );
+      setError(describeSubmitError(err, controls));
+      if (err instanceof ApiError && err.code === "INCOMPLETE_ASSESSMENT") {
+        await loadWorkspace();
+      }
     } finally {
       setSubmitting(false);
     }
@@ -442,7 +592,7 @@ function WorkspaceContent() {
     <div className="min-h-screen w-full bg-[#020403] text-white pt-24 pb-20 px-4 sm:px-6 lg:px-8">
       <div className="max-w-[1400px] mx-auto space-y-5">
         {/* Top Bar */}
-        <header className="rounded-2xl border border-white/10 bg-[#0a0d14]/85 backdrop-blur-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <header className="rounded-2xl border border-white/10 bg-[#0a0d14]/85 backdrop-blur-xl p-5 flex flex-col lg:flex-row lg:flex-wrap lg:items-center justify-between gap-4">
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <Link
@@ -476,6 +626,15 @@ function WorkspaceContent() {
                   {totalAnswered}/{controls.length}
                 </span>{" "}
                 controls
+                {unconfirmedCount > 0 && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <span className="text-amber-300 font-semibold">
+                      {plural(unconfirmedCount, "control", "controls")} to confirm
+                    </span>
+                  </>
+                )}
               </p>
             )}
           </div>
@@ -524,11 +683,8 @@ function WorkspaceContent() {
                   onClick={() => void handleSubmitForReview()}
                   disabled={!canSubmit || submitting}
                   title={
-                    unsavedCount > 0
-                      ? "Wait for pending saves to finish"
-                      : allAnswered
-                        ? "Submit assessment for independent auditor review"
-                        : "Answer all applicable controls (and justify N/A controls) before submitting"
+                    submitBlockers[0] ??
+                    "Submit assessment for independent auditor review"
                   }
                   className="inline-flex items-center gap-1.5 rounded-xl bg-white text-black px-4 py-2 text-xs font-semibold hover:bg-gray-200 disabled:opacity-40 cursor-pointer"
                 >
@@ -546,7 +702,51 @@ function WorkspaceContent() {
               </span>
             )}
           </div>
+
+          {isLeadOrAdmin &&
+            assessment &&
+            (assessment.status === "draft" ||
+              assessment.status === "revision_required") &&
+            submitBlockers.length > 0 && (
+              <ul
+                className="basis-full list-disc pl-5 space-y-0.5 text-[11px] text-amber-200 lg:text-right lg:list-none lg:pl-0"
+                aria-label="Why submit is unavailable"
+              >
+                {submitBlockers.map((reason) => (
+                  <li key={reason}>{reason}</li>
+                ))}
+              </ul>
+            )}
         </header>
+
+        {needsFresh.length > 0 && (
+          <section
+            aria-label="Needs fresh evidence"
+            className="rounded-2xl border border-orange-500/35 bg-orange-500/[0.07] p-4 space-y-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <FileWarning className="w-4 h-4 text-orange-300 shrink-0 mt-0.5" />
+              <div className="text-xs text-orange-100 space-y-1">
+                <h2 className="text-sm font-semibold text-orange-200">
+                  Needs fresh evidence ({needsFresh.length})
+                </h2>
+                <p>
+                  These files were linked in the earlier audit but are expired
+                  or were rejected, so they were not carried over. Upload new
+                  evidence in the{" "}
+                  <Link href="/evidence" className="underline">
+                    Evidence Vault
+                  </Link>{" "}
+                  and link it to the controls below. An entry disappears once
+                  its controls have valid evidence.
+                </p>
+              </div>
+            </div>
+            <div className="max-h-64 overflow-y-auto pr-1">
+              <RenewalList entries={needsFresh} />
+            </div>
+          </section>
+        )}
 
         {error && (
           <div
@@ -582,6 +782,7 @@ function WorkspaceContent() {
                 assessmentId={assessment.id}
                 scopingAnswers={assessment.scoping_answers_json ?? {}}
                 activeAssets={activeAssets}
+                activeAssetsLoaded={activeAssetsLoaded}
                 assetSnapshots={assetSnapshots}
                 canEdit={canEditScoping}
                 readOnlyReason={
@@ -632,7 +833,9 @@ function WorkspaceContent() {
                             </span>
                           </div>
 
-                          {(d.conflicts > 0 || d.unverified > 0) && (
+                          {(d.conflicts > 0 ||
+                            d.unverified > 0 ||
+                            d.unconfirmed > 0) && (
                             <div className="flex items-center gap-1.5 mt-2 flex-wrap">
                               {d.conflicts > 0 && (
                                 <span className="inline-flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/15 px-1.5 py-0.2 text-[9px] font-semibold text-red-300">
@@ -643,6 +846,11 @@ function WorkspaceContent() {
                               {d.unverified > 0 && (
                                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.2 text-[9px] font-semibold text-amber-300">
                                   {d.unverified} unverified
+                                </span>
+                              )}
+                              {d.unconfirmed > 0 && (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.2 text-[9px] font-semibold text-sky-300">
+                                  {d.unconfirmed} to confirm
                                 </span>
                               )}
                             </div>
@@ -698,13 +906,21 @@ function WorkspaceContent() {
                       orgId={activeOrg?.id ?? ""}
                       assessmentStatus={assessment.status}
                       item={item}
-                      canEditRole={canEditRole}
+                      canEditRole={canEditControl(item)}
+                      viewOnlyNote={
+                        role === "contributor" && !canEditControl(item)
+                          ? item.controlAssessment.assigned_to
+                            ? "Assigned to someone else - view only"
+                            : "Not in your audience - view only"
+                          : null
+                      }
                       save={
                         saveView[
                           saveKey(assessment.organization_id, assessment.id, item.id)
                         ]
                       }
                       onEdit={handleEditControl}
+                      onConfirm={handleConfirmControl}
                       onFlush={handleFlushControl}
                       onRetry={handleRetryControl}
                       onOpenEvidencePicker={(ctrl) => setPickerControlId(ctrl.id)}
@@ -741,10 +957,17 @@ function WorkspaceContent() {
   );
 }
 
+function WorkspaceGate() {
+  const params = useParams<{ id: string }>();
+  const { activeOrg } = useOrg();
+  const id = Array.isArray(params?.id) ? params.id[0] : params?.id ?? "";
+  return <WorkspaceContent key={`${activeOrg?.id ?? "none"}/${id}`} />;
+}
+
 export default function AssessmentWorkspacePage() {
   return (
     <ProtectedRoute>
-      <WorkspaceContent />
+      <WorkspaceGate />
     </ProtectedRoute>
   );
 }

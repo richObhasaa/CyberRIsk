@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -13,9 +13,10 @@ import {
   Plus,
   RefreshCw,
   Server,
-  X,
 } from "lucide-react";
+import Modal from "../components/Modal";
 import ProtectedRoute from "../components/ProtectedRoute";
+import RenewalList from "../components/RenewalList";
 import { TextInput } from "../components/formComponents";
 import { useOrg } from "../context/OrgContext";
 import {
@@ -25,7 +26,10 @@ import {
   frameworkApi,
   type AssessmentStatus,
   type AssessmentSummary,
+  type CarryForwardSummary,
+  type CreateAssessmentPayload,
   type Framework,
+  type NeedsFreshEvidenceEntry,
   type OrgAsset,
   type RiskTier,
 } from "../lib/apiClient";
@@ -64,6 +68,73 @@ function defaultPeriod(): { start: string; end: string } {
   return { start, end: endDate.toISOString().slice(0, 10) };
 }
 
+function CarryForwardResult({ summary }: { summary: CarryForwardSummary }) {
+  const renewals: NeedsFreshEvidenceEntry[] = [
+    ...summary.expiredEvidenceSkipped.map((e) => ({
+      ...e,
+      reason: "expired" as const,
+    })),
+    ...summary.rejectedEvidenceSkipped.map((e) => ({
+      ...e,
+      reason: "rejected" as const,
+    })),
+  ];
+  return (
+    <div className="space-y-4 text-xs text-gray-300">
+      <div>
+        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300 mb-1.5">
+          Carried over
+        </h3>
+        <ul className="list-disc pl-5 space-y-1">
+          <li>
+            {summary.clonedControls} control
+            {summary.clonedControls === 1 ? "" : "s"} copied with answers,
+            notes and targets.
+          </li>
+          <li>
+            {summary.unconfirmedControls} control
+            {summary.unconfirmedControls === 1 ? "" : "s"} must be confirmed
+            before the audit can be submitted. Open a control and press
+            Confirm, or change its answer.
+          </li>
+        </ul>
+      </div>
+
+      <div>
+        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-amber-300 mb-1.5">
+          Skipped
+        </h3>
+        <ul className="list-disc pl-5 space-y-1">
+          <li>
+            {summary.skippedRetiredAssets} retired asset
+            {summary.skippedRetiredAssets === 1 ? "" : "s"} left out of scope.
+          </li>
+          <li>
+            {renewals.length} evidence file{renewals.length === 1 ? "" : "s"}{" "}
+            not carried because {renewals.length === 1 ? "it is" : "they are"}{" "}
+            expired or rejected.
+          </li>
+        </ul>
+      </div>
+
+      {renewals.length > 0 && (
+        <div>
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-orange-300 mb-1.5">
+            Needs fresh evidence
+          </h3>
+          <div className="max-h-56 overflow-y-auto pr-1">
+            <RenewalList entries={renewals} />
+          </div>
+          <p className="mt-1.5 text-[11px] text-gray-500">
+            Upload new evidence in the Evidence Vault and link it to these
+            controls in the workspace.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AssessmentsContent() {
   const router = useRouter();
   const { activeOrg, role } = useOrg();
@@ -86,6 +157,34 @@ function AssessmentsContent() {
   const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [carryFromId, setCarryFromId] = useState("");
+  const [keepCarriedAssets, setKeepCarriedAssets] = useState(true);
+  const [carryResult, setCarryResult] = useState<{
+    assessmentId: string;
+    summary: CarryForwardSummary;
+  } | null>(null);
+
+  // The page is remounted per organization; this guards responses that land after unmount
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  const selectedFramework = frameworks.find((f) => f.code === frameworkCode);
+  const carrySources = useMemo(
+    () =>
+      selectedFramework
+        ? assessments.filter(
+            (a) =>
+              a.status === "finalized" && a.framework_id === selectedFramework.id
+          )
+        : [],
+    [assessments, selectedFramework]
+  );
+  const carrySource = carrySources.find((a) => a.id === carryFromId) ?? null;
 
   const loadAssessments = useCallback(async () => {
     if (!activeOrg?.id) return;
@@ -93,8 +192,10 @@ function AssessmentsContent() {
     setError(null);
     try {
       const res = await assessmentApi.list(activeOrg.id);
+      if (!aliveRef.current) return;
       setAssessments(Array.isArray(res.assessments) ? res.assessments : []);
     } catch (err) {
+      if (!aliveRef.current) return;
       setError(
         err instanceof ApiError
           ? err.message
@@ -103,7 +204,7 @@ function AssessmentsContent() {
             : "Failed to load assessments."
       );
     } finally {
-      setLoading(false);
+      if (aliveRef.current) setLoading(false);
     }
   }, [activeOrg?.id]);
 
@@ -118,6 +219,8 @@ function AssessmentsContent() {
     setPeriodStart(period.start);
     setPeriodEnd(period.end);
     setTargetDefault("3.0");
+    setCarryFromId("");
+    setKeepCarriedAssets(true);
     setFormError(null);
     setModalOpen(true);
     setLoadingModalData(true);
@@ -126,6 +229,7 @@ function AssessmentsContent() {
         frameworkApi.list().catch(() => ({ success: true, frameworks: [] })),
         assetApi.list(activeOrg.id, "active"),
       ]);
+      if (!aliveRef.current) return;
       const fwList = fwRes.frameworks ?? [];
       setFrameworks(fwList);
       if (fwList.length > 0 && !fwList.some((f) => f.code === "nist_csf_2")) {
@@ -140,13 +244,14 @@ function AssessmentsContent() {
         list.filter((a) => a.environment === "prod").map((a) => a.id)
       );
     } catch (err) {
+      if (!aliveRef.current) return;
       setFormError(
         err instanceof ApiError
           ? err.message
           : "Failed to load active assets."
       );
     } finally {
-      setLoadingModalData(false);
+      if (aliveRef.current) setLoadingModalData(false);
     }
   }
 
@@ -177,19 +282,36 @@ function AssessmentsContent() {
       return;
     }
 
+    const payload: CreateAssessmentPayload = {
+      title: title.trim(),
+      framework_code: frameworkCode,
+      period_start: periodStart,
+      period_end: periodEnd,
+      target_maturity_default: targetNum,
+    };
+    if (carrySource) {
+      payload.carry_from_assessment_id = carrySource.id;
+      // Without asset_ids the server keeps the earlier audit's in-scope assets
+      if (!keepCarriedAssets) payload.asset_ids = selectedAssetIds;
+    } else {
+      payload.asset_ids = selectedAssetIds;
+    }
+
     try {
       setCreating(true);
-      const res = await assessmentApi.create(activeOrg.id, {
-        title: title.trim(),
-        framework_code: frameworkCode,
-        period_start: periodStart,
-        period_end: periodEnd,
-        target_maturity_default: targetNum,
-        asset_ids: selectedAssetIds,
-      });
+      const res = await assessmentApi.create(activeOrg.id, payload);
+      if (!aliveRef.current) return;
       setModalOpen(false);
-      router.push(`/assessments/${encodeURIComponent(res.assessment.id)}`);
+      if (res.carryForwardSummary) {
+        setCarryResult({
+          assessmentId: res.assessment.id,
+          summary: res.carryForwardSummary,
+        });
+      } else {
+        router.push(`/assessments/${encodeURIComponent(res.assessment.id)}`);
+      }
     } catch (err) {
+      if (!aliveRef.current) return;
       setFormError(
         err instanceof ApiError
           ? `${err.code}: ${err.message}`
@@ -198,8 +320,15 @@ function AssessmentsContent() {
             : "Failed to create assessment."
       );
     } finally {
-      setCreating(false);
+      if (aliveRef.current) setCreating(false);
     }
+  }
+
+  function openCarriedWorkspace() {
+    if (!carryResult) return;
+    const id = carryResult.assessmentId;
+    setCarryResult(null);
+    router.push(`/assessments/${encodeURIComponent(id)}`);
   }
 
   return (
@@ -391,120 +520,164 @@ function AssessmentsContent() {
 
       {/* Create Assessment Modal */}
       {modalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="new-assessment-title"
-        >
-          <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border border-white/15 bg-[#0a0d14] p-6 shadow-2xl space-y-5">
-            <div className="flex items-center justify-between">
-              <h2
-                id="new-assessment-title"
-                className="text-lg font-bold text-white"
-              >
-                New Assessment
-              </h2>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="text-gray-400 hover:text-white cursor-pointer"
-                aria-label="Close modal"
-              >
-                <X className="w-5 h-5" />
-              </button>
+        <Modal title="New Assessment" wide onClose={() => setModalOpen(false)}>
+          {formError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-2.5 text-xs text-red-200"
+            >
+              {formError}
             </div>
+          )}
 
-            {formError && (
-              <div
-                role="alert"
-                className="rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-2.5 text-xs text-red-200"
-              >
-                {formError}
+          <form onSubmit={handleCreate} className="space-y-4">
+            <TextInput
+              label="Assessment Title *"
+              placeholder="e.g. FY26 Q4 NIST CSF 2.0 Assessment"
+              value={title}
+              onChange={setTitle}
+            />
+
+            {frameworks.length > 0 && (
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="new-assessment-framework"
+                  className="text-xs font-medium text-gray-300"
+                >
+                  Framework
+                </label>
+                <select
+                  id="new-assessment-framework"
+                  value={frameworkCode}
+                  onChange={(e) => setFrameworkCode(e.target.value)}
+                  className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#B19EEF]/60"
+                >
+                  {frameworks.map((fw) => (
+                    <option
+                      key={fw.id}
+                      value={fw.code}
+                      className="bg-[#0b0e16] text-white"
+                    >
+                      {fw.name} ({fw.version})
+                    </option>
+                  ))}
+                </select>
               </div>
             )}
 
-            <form onSubmit={handleCreate} className="space-y-4">
-              <TextInput
-                label="Assessment Title *"
-                placeholder="e.g. FY26 Q4 NIST CSF 2.0 Assessment"
-                value={title}
-                onChange={setTitle}
-              />
-
-              {frameworks.length > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-gray-300">
-                    Framework
-                  </label>
-                  <select
-                    value={frameworkCode}
-                    onChange={(e) => setFrameworkCode(e.target.value)}
-                    className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#B19EEF]/60"
+            <div className="flex flex-col gap-1.5">
+              <label
+                htmlFor="new-assessment-carry"
+                className="text-xs font-medium text-gray-300"
+              >
+                Carry forward from previous finalized audit
+              </label>
+              <select
+                id="new-assessment-carry"
+                value={carrySource?.id ?? ""}
+                onChange={(e) => setCarryFromId(e.target.value)}
+                className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#B19EEF]/60"
+              >
+                <option value="" className="bg-[#0b0e16] text-white">
+                  Start from scratch
+                </option>
+                {carrySources.map((a) => (
+                  <option
+                    key={a.id}
+                    value={a.id}
+                    className="bg-[#0b0e16] text-white"
                   >
-                    {frameworks.map((fw) => (
-                      <option
-                        key={fw.id}
-                        value={fw.code}
-                        className="bg-[#0b0e16] text-white"
-                      >
-                        {fw.name} ({fw.version})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                    {a.title} ({a.period_start} to {a.period_end})
+                  </option>
+                ))}
+              </select>
+              {carrySources.length === 0 && (
+                <p className="text-[11px] text-gray-500">
+                  No finalized audit of this framework is available to carry
+                  forward.
+                </p>
               )}
+              {carrySource && (
+                <p className="text-[11px] leading-relaxed text-gray-400">
+                  Answers, N/A decisions, notes, per-control targets and the
+                  in-scope assets come from the earlier audit. Auditor
+                  decisions are not copied. Every carried answer must be
+                  confirmed in the new audit before it can be submitted, and
+                  expired or rejected evidence is not carried.
+                </p>
+              )}
+            </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-gray-300">
-                    Period Start *
-                  </label>
-                  <input
-                    type="date"
-                    value={periodStart}
-                    onChange={(e) => setPeriodStart(e.target.value)}
-                    required
-                    className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2 text-sm text-white focus:outline-none focus:border-[#B19EEF]/60"
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-gray-300">
-                    Period End *
-                  </label>
-                  <input
-                    type="date"
-                    value={periodEnd}
-                    min={periodStart}
-                    onChange={(e) => setPeriodEnd(e.target.value)}
-                    required
-                    className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2 text-sm text-white focus:outline-none focus:border-[#B19EEF]/60"
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-gray-300">
-                    Target Maturity (1–5)
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="5"
-                    step="0.5"
-                    value={targetDefault}
-                    onChange={(e) => setTargetDefault(e.target.value)}
-                    className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2 text-sm text-white focus:outline-none focus:border-[#B19EEF]/60"
-                  />
-                </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="new-assessment-start"
+                  className="text-xs font-medium text-gray-300"
+                >
+                  Period Start *
+                </label>
+                <input
+                  id="new-assessment-start"
+                  type="date"
+                  value={periodStart}
+                  onChange={(e) => setPeriodStart(e.target.value)}
+                  required
+                  className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2 text-sm text-white focus:outline-none focus:border-[#B19EEF]/60"
+                />
               </div>
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="new-assessment-end"
+                  className="text-xs font-medium text-gray-300"
+                >
+                  Period End *
+                </label>
+                <input
+                  id="new-assessment-end"
+                  type="date"
+                  value={periodEnd}
+                  min={periodStart}
+                  onChange={(e) => setPeriodEnd(e.target.value)}
+                  required
+                  className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2 text-sm text-white focus:outline-none focus:border-[#B19EEF]/60"
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="new-assessment-target"
+                  className="text-xs font-medium text-gray-300"
+                >
+                  Target Maturity (1–5)
+                </label>
+                <input
+                  id="new-assessment-target"
+                  type="number"
+                  min="1"
+                  max="5"
+                  step="0.5"
+                  value={targetDefault}
+                  onChange={(e) => setTargetDefault(e.target.value)}
+                  className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2 text-sm text-white focus:outline-none focus:border-[#B19EEF]/60"
+                />
+              </div>
+            </div>
+            {carrySource && (
+              <p className="text-[11px] text-gray-500 -mt-2">
+                The target maturity only applies to controls that are new since
+                the earlier audit. The other controls keep their earlier target.
+              </p>
+            )}
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-medium text-gray-300 flex items-center gap-1.5">
-                    <Server className="w-3.5 h-3.5 text-[#B19EEF]" />
-                    In-Scope Active Assets ({selectedAssetIds.length}/
-                    {activeAssets.length})
-                  </label>
-                  {activeAssets.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-gray-300 flex items-center gap-1.5">
+                  <Server className="w-3.5 h-3.5 text-[#B19EEF]" />
+                  In-Scope Active Assets
+                  {!(carrySource && keepCarriedAssets) &&
+                    ` (${selectedAssetIds.length}/${activeAssets.length})`}
+                </span>
+                {activeAssets.length > 0 &&
+                  !(carrySource && keepCarriedAssets) && (
                     <div className="flex items-center gap-2 text-[11px]">
                       <button
                         type="button"
@@ -524,81 +697,121 @@ function AssessmentsContent() {
                       </button>
                     </div>
                   )}
-                </div>
+              </div>
 
-                {loadingModalData ? (
-                  <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-center text-xs text-gray-400">
-                    Loading assets...
-                  </div>
-                ) : activeAssets.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-white/10 bg-white/[0.02] p-4 text-center text-xs text-gray-500">
-                    No active assets yet. You can create the assessment now and
-                    add assets later in the Scoping Panel.
-                  </div>
-                ) : (
-                  <div className="max-h-48 overflow-y-auto rounded-xl border border-white/10 bg-white/[0.02] divide-y divide-white/[0.06]">
-                    {activeAssets.map((asset) => {
-                      const checked = selectedAssetIds.includes(asset.id);
-                      return (
-                        <label
-                          key={asset.id}
-                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs hover:bg-white/[0.03] cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleAsset(asset.id)}
-                              className="accent-[#B19EEF] cursor-pointer"
-                            />
-                            <div className="min-w-0">
-                              <div className="font-medium text-white truncate">
-                                {asset.name}
-                              </div>
-                              <div className="text-[11px] text-gray-500 font-mono truncate">
-                                {asset.asset_type} · {asset.environment}
-                                {asset.url ? ` · ${asset.url}` : ""}
-                              </div>
+              {carrySource && (
+                <label className="flex items-start gap-2 text-xs text-gray-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={keepCarriedAssets}
+                    onChange={(e) => setKeepCarriedAssets(e.target.checked)}
+                    className="mt-0.5 accent-[#B19EEF] cursor-pointer"
+                  />
+                  <span>
+                    Use the same in-scope assets as the earlier audit (retired
+                    assets are skipped). Untick to choose assets yourself.
+                  </span>
+                </label>
+              )}
+
+              {carrySource && keepCarriedAssets ? null : loadingModalData ? (
+                <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-center text-xs text-gray-400">
+                  Loading assets...
+                </div>
+              ) : activeAssets.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-white/10 bg-white/[0.02] p-4 text-center text-xs text-gray-500">
+                  No active assets yet. You can create the assessment now and
+                  add assets later in the Scoping Panel.
+                </div>
+              ) : (
+                <div className="max-h-48 overflow-y-auto rounded-xl border border-white/10 bg-white/[0.02] divide-y divide-white/[0.06]">
+                  {activeAssets.map((asset) => {
+                    const checked = selectedAssetIds.includes(asset.id);
+                    return (
+                      <label
+                        key={asset.id}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs hover:bg-white/[0.03] cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleAsset(asset.id)}
+                            className="accent-[#B19EEF] cursor-pointer"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-medium text-white truncate">
+                              {asset.name}
+                            </div>
+                            <div className="text-[11px] text-gray-500 font-mono truncate">
+                              {asset.asset_type} · {asset.environment}
+                              {asset.url ? ` · ${asset.url}` : ""}
                             </div>
                           </div>
-                          <span className="shrink-0 rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] font-mono text-gray-300">
-                            CIA {Number(asset.cia_impact_score).toFixed(1)}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+                        </div>
+                        <span className="shrink-0 rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] font-mono text-gray-300">
+                          CIA {Number(asset.cia_impact_score).toFixed(1)}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
-              <div className="flex items-center justify-end gap-2.5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="rounded-xl border border-white/15 px-4 py-2 text-xs text-gray-300 hover:text-white cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={creating}
-                  className="rounded-xl bg-white text-black px-5 py-2 text-xs font-semibold hover:bg-gray-200 disabled:opacity-50 cursor-pointer"
-                >
-                  {creating ? "Creating..." : "Create Assessment"}
-                </button>
-              </div>
-            </form>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="rounded-xl border border-white/15 px-4 py-2 text-xs text-gray-300 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={creating}
+                className="rounded-xl bg-white text-black px-5 py-2 text-xs font-semibold hover:bg-gray-200 disabled:opacity-50 cursor-pointer"
+              >
+                {creating ? "Creating..." : "Create Assessment"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* What the carry-forward did */}
+      {carryResult && (
+        <Modal
+          title="Audit created from the earlier audit"
+          wide
+          onClose={openCarriedWorkspace}
+        >
+          <CarryForwardResult summary={carryResult.summary} />
+          <div className="flex justify-end pt-1">
+            <button
+              type="button"
+              onClick={openCarriedWorkspace}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white text-black px-5 py-2 text-xs font-semibold hover:bg-gray-200 cursor-pointer"
+            >
+              Open workspace
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );
 }
 
+function AssessmentsGate() {
+  const { activeOrg } = useOrg();
+  return <AssessmentsContent key={activeOrg?.id ?? "none"} />;
+}
+
 export default function AssessmentsPage() {
   return (
     <ProtectedRoute>
-      <AssessmentsContent />
+      <AssessmentsGate />
     </ProtectedRoute>
   );
 }

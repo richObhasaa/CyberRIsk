@@ -62,6 +62,7 @@ interface ScopingPanelProps {
   assessmentId: string;
   scopingAnswers: Record<string, boolean>;
   activeAssets: OrgAsset[];
+  activeAssetsLoaded: boolean;
   assetSnapshots: AssessmentAssetSnapshot[];
   canEdit: boolean;
   readOnlyReason?: string | null;
@@ -77,6 +78,7 @@ export default function ScopingPanel({
   assessmentId,
   scopingAnswers,
   activeAssets,
+  activeAssetsLoaded,
   assetSnapshots,
   canEdit,
   readOnlyReason,
@@ -88,9 +90,18 @@ export default function ScopingPanel({
     ...DEFAULT_SCOPING_ANSWERS,
     ...scopingAnswers,
   }));
-  const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>(() =>
-    assetSnapshots.map((s) => s.asset_id)
-  );
+  // Start from the snapshot assets that are still active; a retired asset cannot be unticked, so it must not be sent.
+  // If the active list did not load, keep the snapshot as it is and block saving instead of clearing the scope.
+  const initialSelection = (): string[] => {
+    const ids = assetSnapshots.map((s) => s.asset_id);
+    return activeAssetsLoaded
+      ? ids.filter((id) => activeAssets.some((a) => a.id === id))
+      : ids;
+  };
+  const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>(initialSelection);
+  const retiredSnapshots = activeAssetsLoaded
+    ? assetSnapshots.filter((s) => !activeAssets.some((a) => a.id === s.asset_id))
+    : [];
 
   // Sync local scoping state whenever the active assessment or refreshed snapshots change
   useEffect(() => {
@@ -98,8 +109,10 @@ export default function ScopingPanel({
       ...DEFAULT_SCOPING_ANSWERS,
       ...scopingAnswers,
     });
-    setSelectedAssetIds(assetSnapshots.map((s) => s.asset_id));
-  }, [assessmentId, scopingAnswers, assetSnapshots]);
+    setSelectedAssetIds(initialSelection());
+    // initialSelection reads the same props that are listed here
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assessmentId, scopingAnswers, assetSnapshots, activeAssets, activeAssetsLoaded]);
   const [saving, setSaving] = useState(false);
   const [scanningAll, setScanningAll] = useState(false);
   const [scanProgress, setScanProgress] = useState<string | null>(null);
@@ -245,6 +258,19 @@ export default function ScopingPanel({
             </div>
           )}
 
+          {!activeAssetsLoaded && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+              The list of active assets could not be loaded, so scoping cannot be saved right now.
+              Reload the page to try again.
+            </div>
+          )}
+          {retiredSnapshots.length > 0 && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+              Retired and left out of the scope when you save or submit:{" "}
+              {retiredSnapshots.map((s) => s.name).join(", ")}.
+            </div>
+          )}
+
           {/* 5 Scoping Toggles */}
           <div className="space-y-2.5">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-400">
@@ -366,7 +392,7 @@ export default function ScopingPanel({
               <button
                 type="button"
                 onClick={() => void handleSave()}
-                disabled={saving}
+                disabled={saving || !activeAssetsLoaded}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-white text-black px-4 py-2 text-xs font-semibold hover:bg-gray-200 disabled:opacity-50 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />

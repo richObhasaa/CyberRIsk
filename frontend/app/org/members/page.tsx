@@ -421,10 +421,17 @@ function MembersContent() {
                         <td className="px-6 py-4">
                           <div className="flex items-center gap-2">
                             <span
-                              className="font-mono text-xs text-gray-200"
+                              className="text-xs text-gray-200 break-all"
                               title={member.user_id}
                             >
-                              {member.user_id}
+                              {member.full_name?.trim() ||
+                                member.email ||
+                                member.user_id}
+                              {member.full_name?.trim() && member.email && (
+                                <span className="block text-[11px] text-gray-500">
+                                  {member.email}
+                                </span>
+                              )}
                             </span>
                             {isSelf && (
                               <span className="rounded-full bg-[#B19EEF]/15 border border-[#B19EEF]/30 px-2 py-0.5 text-[10px] font-semibold text-[#B19EEF]">
@@ -436,7 +443,7 @@ function MembersContent() {
                         <td className="px-6 py-4">
                           {isAdmin ? (
                             <select
-                              aria-label={`Role for ${member.user_id}`}
+                              aria-label={`Role for ${member.full_name?.trim() || member.email || member.user_id}`}
                               value={member.role}
                               disabled={busy}
                               onChange={(e) =>

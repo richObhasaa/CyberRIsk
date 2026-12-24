@@ -77,7 +77,7 @@ function sameDecision(a: DraftReviewState, b: DraftReviewState): boolean {
 function AuditorReviewContent() {
   const params = useParams<{ assessmentId: string }>();
   const searchParams = useSearchParams();
-  const { activeOrg } = useOrg();
+  const { activeOrg, user } = useOrg();
 
   const assessmentId = Array.isArray(params?.assessmentId)
     ? params.assessmentId[0]
@@ -329,7 +329,7 @@ function AuditorReviewContent() {
       payloadReviews.push({
         control_id: c.id,
         auditor_review_status: d.status,
-        auditor_comment: d.comment.trim() || undefined,
+        auditor_comment: d.comment.trim() || null,
         auditor_override_maturity: overrideNum,
         auditor_override_reason:
           overrideNum !== null ? d.overrideReason.trim() : null,
@@ -745,9 +745,11 @@ function AuditorReviewContent() {
                               <button
                                 type="button"
                                 onClick={() => void handleVerifyEvidence(ev.id)}
+                                title={ev.uploaded_by === user?.id ? "You uploaded this file, so another auditor has to verify or reject it." : undefined}
                                 disabled={
                                   evBusyId === ev.id ||
-                                  ev.auditor_status === "verified"
+                                  ev.auditor_status === "verified" ||
+                                  ev.uploaded_by === user?.id
                                 }
                                 className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
                               >
@@ -764,12 +766,18 @@ function AuditorReviewContent() {
                                   setRejectEvNote(ev.auditor_note ?? "");
                                   setRejectEvError(null);
                                 }}
-                                disabled={evBusyId === ev.id}
+                                title={ev.uploaded_by === user?.id ? "You uploaded this file, so another auditor has to verify or reject it." : undefined}
+                                disabled={evBusyId === ev.id || ev.uploaded_by === user?.id}
                                 className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 bg-red-500/15 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-40 cursor-pointer"
                               >
                                 <XCircle className="w-3 h-3" />
                                 Reject
                               </button>
+                              {ev.uploaded_by === user?.id && (
+                                <span className="text-[10px] text-gray-400 max-w-[180px]">
+                                  You uploaded this file, so another auditor has to verify or reject it.
+                                </span>
+                              )}
                             </div>
                           </div>
                         ))}

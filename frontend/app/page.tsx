@@ -47,36 +47,36 @@ export default function Home() {
             </div>
 
             <ContentSection
-                title="AI-Powered Threat Detection"
-                subtitle="Real-Time Intelligence"
+                title="Evidence-Driven Security Audits"
+                subtitle="Built on NIST CSF 2.0"
             />
 
             <FeatureSection
                 features={[
                     {
-                        title: "AI-Driven Security Chatbot",
-                        description: "Using fine-tuned LLMs as a consultant for your risk management process",
+                        title: "Evidence Vault",
+                        description: "Upload policies, screenshots and logs. Each file is fingerprinted with SHA-256 and verified by an independent auditor.",
                         icon: "🔒",
                     },
                     {
                         title: "NIST-CSF Compliance",
-                        description: "Using fine-tuned LLMs to audit your report for NIST-CSF compliance.",
+                        description: "Assess the six NIST CSF 2.0 functions. Fixed rules check every maturity claim against evidence and scans.",
                         icon: "☁️",
                     },
                     {
                         title: "URL Scanner",
-                        description: "Using fine-tuned LLMs to audit your URL.",
+                        description: "Passive checks of TLS, headers, cookies and DNS. Port checks run only on domains you have verified.",
                         icon: "📜",
                     },
                 ]}
             />
 
             <RowLayout
-                title="AI-Powered Threat Detection"
-                subtitle="Real-Time Intelligence"
-                content="Leverage our advanced AI engine to detect anomalies and threats in real-time. Our system continuously scans your infrastructure for vulnerabilities and provides instant alerts to mitigate risks before they escalate."
+                title="Evidence-Backed Findings"
+                subtitle="Verified, Not Assumed"
+                content="Scan your public websites and APIs whenever you need and compare each result with the last one. A claim of strong controls needs proof: evidence your auditor verified, or a clean scan. Every gap becomes a remediation item with an owner and a due date."
                 imageSrc="https://images.unsplash.com/photo-1526374965328-7f62d5cf1634?auto=format&fit=crop&w=1000&q=80"
-                imageAlt="AI Threat Detection"
+                imageAlt="Security findings on a laptop"
             />
 
             <BentoGrid />
@@ -84,7 +84,7 @@ export default function Home() {
             <RowLayout
                 title="Unified Security Command"
                 subtitle="Complete Visibility"
-                content="Manage your entire security posture from a single intuitive dashboard. Integrate with your existing cloud infrastructure and on-premise servers for a truly unified view of your digital assets."
+                content="Keep your assets, scans, evidence, assessments and remediation items for each organization in one dashboard, with separate roles for admins, security leads, contributors and auditors."
                 imageSrc="https://images.unsplash.com/photo-1550751827-4bd374c3f58b?auto=format&fit=crop&w=1000&q=80"
                 imageAlt="Security Dashboard"
                 reverse={true}

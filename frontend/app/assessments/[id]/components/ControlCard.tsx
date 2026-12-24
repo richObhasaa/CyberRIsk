@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Check,
+  CheckCheck,
   Clock,
   Download,
   FileCheck2,
@@ -69,6 +70,8 @@ export interface ControlSaveView {
   phase: "pending" | "saving" | "saved" | "failed";
   error: string | null;
   payload: SaveControlPayload;
+  // A save carrying confirm_carried_over is queued, in flight or waiting for Retry
+  confirming: boolean;
 }
 
 interface ControlCardProps {
@@ -76,8 +79,10 @@ interface ControlCardProps {
   assessmentStatus: AssessmentStatus;
   item: AssessmentControlItem;
   canEditRole: boolean;
+  viewOnlyNote?: string | null;
   save: ControlSaveView | undefined;
   onEdit: (controlId: string, payload: SaveControlPayload) => void;
+  onConfirm: (controlId: string, payload: SaveControlPayload) => void;
   onFlush: (controlId: string) => void;
   onRetry: (controlId: string) => void;
   onOpenEvidencePicker: (item: AssessmentControlItem) => void;
@@ -89,8 +94,10 @@ export default function ControlCard({
   assessmentStatus,
   item,
   canEditRole,
+  viewOnlyNote,
   save,
   onEdit,
+  onConfirm,
   onFlush,
   onRetry,
   onOpenEvidencePicker,
@@ -161,6 +168,22 @@ export default function ControlCard({
     if (!isEditable) return;
     setSaveError(null);
     onEdit(controlId, next);
+  }
+
+  // The answer exactly as shown, including edits that are not saved yet
+  function currentPayload(): SaveControlPayload {
+    return {
+      is_applicable: isApplicable,
+      claimed_maturity: isApplicable ? claimedMaturity : null,
+      na_justification: isApplicable ? null : naJustification.trim() || null,
+      contributor_note: contributorNote.trim() || null,
+    };
+  }
+
+  function handleConfirm() {
+    if (!isEditable) return;
+    setSaveError(null);
+    onConfirm(controlId, currentPayload());
   }
 
   function handleSelectMaturity(level: number) {
@@ -240,6 +263,8 @@ export default function ControlCard({
     ? ca.flags_json
     : [];
   const hasConflict = flags.includes("EVIDENCE_CONFLICT");
+  const needsConfirm = ca.carried_over_unconfirmed === true;
+  const confirming = save?.confirming === true && save.phase !== "failed";
 
   return (
     <article
@@ -266,6 +291,12 @@ export default function ControlCard({
               <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
                 <Lock className="w-3 h-3" />
                 Approved — Locked
+              </span>
+            )}
+
+            {needsConfirm && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/45 bg-sky-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                Carried over - confirm
               </span>
             )}
 
@@ -370,6 +401,38 @@ export default function ControlCard({
           </div>
         </div>
       </div>
+
+      {viewOnlyNote && (
+        <p className="text-[11px] text-gray-400 flex items-center gap-1.5">
+          <Lock className="w-3 h-3" />
+          {viewOnlyNote}
+        </p>
+      )}
+
+      {needsConfirm && (
+        <div className="rounded-xl border border-sky-500/35 bg-sky-500/[0.07] px-4 py-3 text-xs text-sky-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p>
+            This answer was carried over from an earlier audit. Check that it
+            is still true, then confirm it or change it. Editing the note does
+            not confirm it.
+          </p>
+          {isEditable && (
+            <button
+              type="button"
+              onClick={handleConfirm}
+              disabled={confirming}
+              className="shrink-0 inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-400/50 bg-sky-500/20 px-3 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/30 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+            >
+              {confirming ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <CheckCheck className="w-3.5 h-3.5" />
+              )}
+              {confirming ? "Confirming..." : "Confirm"}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Auditor Comment Banner (especially in revision_required) */}
       {ca.auditor_comment && (

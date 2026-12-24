@@ -107,6 +107,14 @@ export default function Navbar({ mode }: NavbarProps) {
               Evidence
             </Link>
           )}
+          {isAuthenticated && (
+            <Link
+              href="/poam"
+              className="text-sm font-medium text-gray-300 hover:text-white transition-colors"
+            >
+              POA&amp;M
+            </Link>
+          )}
           {isAuthenticated &&
             (role === "auditor" || orgs.some((o) => o.role === "auditor")) && (
               <Link

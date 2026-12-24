@@ -26,6 +26,7 @@ export interface OrgMember {
   role: OrgRole;
   audience_tag: AudienceTag | null;
   created_at: string;
+  full_name?: string | null;
   email?: string | null;
 }
 
@@ -706,6 +707,8 @@ export interface AssessmentSummary {
   overall_residual_risk: number | null;
   overall_risk_tier: RiskTier | null;
   auditor_summary?: string | null;
+  executive_summary?: string | null;
+  carried_from_assessment_id?: string | null;
   submitted_at?: string | null;
   submitted_by?: string | null;
   finalized_at?: string | null;
@@ -760,6 +763,7 @@ export interface LinkedControlEvidence {
   expires_at: string;
   auditor_status: AuditorStatus;
   auditor_note: string | null;
+  uploaded_by?: string;
   is_expired?: boolean;
 }
 
@@ -786,6 +790,7 @@ export interface ControlAssessmentRecord {
   auditor_comment: string | null;
   auditor_override_maturity: number | null;
   auditor_override_reason: string | null;
+  carried_over_unconfirmed: boolean;
   evidence_snapshot_json?: unknown;
   updated_at?: string;
 }
@@ -834,6 +839,7 @@ export interface CreateAssessmentPayload {
   period_end: string;
   target_maturity_default?: number;
   asset_ids?: string[];
+  carry_from_assessment_id?: string;
 }
 
 export interface ScopingPayload {
@@ -849,12 +855,13 @@ export interface SaveControlPayload {
   inherent_likelihood?: number;
   contributor_note?: string | null;
   assigned_to?: string | null;
+  confirm_carried_over?: boolean;
 }
 
 export interface ControlReviewInput {
   control_id: string;
   auditor_review_status: "approved" | "revision_required";
-  auditor_comment?: string;
+  auditor_comment?: string | null;
   auditor_override_maturity?: number | null;
   auditor_override_reason?: string | null;
 }
@@ -884,13 +891,14 @@ export const assessmentApi = {
     ),
 
   create: (orgId: string, payload: CreateAssessmentPayload) =>
-    apiFetch<{ success: boolean; assessment: AssessmentSummary }>(
-      `/orgs/${encodeURIComponent(orgId)}/assessments`,
-      {
-        method: "POST",
-        body: JSON.stringify(payload),
-      }
-    ),
+    apiFetch<{
+      success: boolean;
+      assessment: AssessmentSummary;
+      carryForwardSummary?: CarryForwardSummary;
+    }>(`/orgs/${encodeURIComponent(orgId)}/assessments`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   get: (orgId: string, assessmentId: string) =>
     apiFetch<{
@@ -899,8 +907,15 @@ export const assessmentApi = {
       domains: AssessmentDomainResult[];
       controls: AssessmentControlItem[];
       assetSnapshots: AssessmentAssetSnapshot[];
+      needsFreshEvidence: NeedsFreshEvidenceEntry[];
     }>(
       `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}`,
+      { method: "GET" }
+    ),
+
+  report: (orgId: string, assessmentId: string) =>
+    apiFetch<AssessmentReport>(
+      `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}/report`,
       { method: "GET" }
     ),
 
@@ -966,7 +981,11 @@ export const assessmentApi = {
     ),
 
   submit: (orgId: string, assessmentId: string) =>
-    apiFetch<{ success: boolean; assessment: AssessmentSummary }>(
+    apiFetch<{
+      success: boolean;
+      assessment: AssessmentSummary;
+      dropped_assets: Array<{ id: string; name: string }>;
+    }>(
       `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}/submit`,
       { method: "POST" }
     ),
@@ -1011,4 +1030,247 @@ export const auditorApi = {
       "/auditor/queue",
       { method: "GET" }
     ),
+};
+
+/* =====================================================
+   M4 - Carry-forward, Gap Report, POA&M, Dashboard
+===================================================== */
+
+export interface RenewalControlRef {
+  id: string;
+  code: string;
+  title: string;
+}
+
+export interface RenewalEntry {
+  evidence_id: string;
+  title: string;
+  expires_at: string;
+  controls: RenewalControlRef[];
+}
+
+export interface NeedsFreshEvidenceEntry extends RenewalEntry {
+  reason: "expired" | "rejected";
+}
+
+export interface CarryForwardSummary {
+  clonedControls: number;
+  skippedRetiredAssets: number;
+  unconfirmedControls: number;
+  expiredEvidenceSkipped: RenewalEntry[];
+  rejectedEvidenceSkipped: RenewalEntry[];
+}
+
+export type PoamStatus =
+  | "open"
+  | "in_progress"
+  | "pending_reverify"
+  | "remediated"
+  | "accepted_risk";
+
+export type PoamPriority = "critical" | "high" | "medium" | "low";
+
+export interface PoamItem {
+  id: string;
+  organization_id: string;
+  assessment_id: string;
+  control_assessment_id: string | null;
+  scan_finding_id: string | null;
+  asset_id: string | null;
+  title: string;
+  description: string;
+  priority: PoamPriority;
+  owner_user_id: string | null;
+  due_date: string | null;
+  status: PoamStatus;
+  acceptance_reason: string | null;
+  accepted_by: string | null;
+  reverified_scan_id: string | null;
+  resolution_note: string | null;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+  scan_backed: boolean;
+  control: { id: string; code: string; title: string } | null;
+  asset: { id: string; name: string } | null;
+  finding: {
+    id: string;
+    finding_type: string;
+    severity: FindingSeverity;
+  } | null;
+}
+
+export interface PoamListFilters {
+  status?: PoamStatus;
+  priority?: PoamPriority;
+  owner_user_id?: string;
+  assessment_id?: string;
+}
+
+export interface UpdatePoamPayload {
+  owner_user_id?: string | null;
+  due_date?: string | null;
+  status?: PoamStatus;
+  acceptance_reason?: string;
+  resolution_note?: string;
+}
+
+export interface PoamReverifyResult {
+  success: boolean;
+  verified: boolean;
+  inconclusive: boolean;
+  message: string;
+  remainingFinding: {
+    id: string;
+    finding_type: string;
+    severity: FindingSeverity;
+    title: string;
+  } | null;
+  scan: {
+    id: string;
+    scanned_at: string;
+    scan_profile: ScanProfile;
+    score: number;
+  } | null;
+  item: PoamItem;
+}
+
+export const poamApi = {
+  list: (orgId: string, filters?: PoamListFilters) => {
+    const params = new URLSearchParams();
+    if (filters) {
+      for (const [key, value] of Object.entries(filters)) {
+        if (value) params.set(key, value);
+      }
+    }
+    const query = params.toString();
+    return apiFetch<{ success: boolean; items: PoamItem[] }>(
+      `/orgs/${encodeURIComponent(orgId)}/poam${query ? `?${query}` : ""}`,
+      { method: "GET" }
+    );
+  },
+
+  update: (orgId: string, poamId: string, payload: UpdatePoamPayload) =>
+    apiFetch<{ success: boolean; item: PoamItem }>(
+      `/orgs/${encodeURIComponent(orgId)}/poam/${encodeURIComponent(poamId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  reverify: (orgId: string, poamId: string) =>
+    apiFetch<PoamReverifyResult>(
+      `/orgs/${encodeURIComponent(orgId)}/poam/${encodeURIComponent(poamId)}/reverify`,
+      { method: "POST" }
+    ),
+
+  generate: (orgId: string, assessmentId: string) =>
+    apiFetch<{
+      success: boolean;
+      createdCount: number;
+      skippedDuplicates: number;
+      alreadyGenerated: boolean;
+    }>(`/orgs/${encodeURIComponent(orgId)}/poam/generate`, {
+      method: "POST",
+      body: JSON.stringify({ assessment_id: assessmentId }),
+    }),
+};
+
+export interface ReportAssetSnapshot {
+  id: string;
+  source_asset_id: string | null;
+  name: string;
+  asset_type: AssetType;
+  url: string | null;
+  environment: AssetEnvironment | null;
+  confidentiality: CiaLevel | null;
+  integrity: CiaLevel | null;
+  availability: CiaLevel | null;
+  cia_impact_score: number;
+  is_high_cia: boolean;
+  latest_scan_id: string | null;
+  latest_scan_score: number | null;
+  latest_scan_at: string | null;
+  snapshotted_at: string;
+  open_findings_count: number;
+}
+
+export interface ReportFinding {
+  id: string;
+  scan_id: string;
+  asset_id: string | null;
+  control_code: string;
+  finding_type: string;
+  severity: FindingSeverity;
+  title: string;
+  description: string;
+  remediation_hint: string;
+  evidence_detail_json?: Record<string, unknown> | null;
+  status: "open" | "resolved";
+  asset_name: string | null;
+}
+
+export interface ReportConflictRow {
+  control_id: string;
+  control_code: string;
+  control_title: string;
+  domain_code: string;
+  has_conflict: boolean;
+  has_override: boolean;
+  flags: VerificationFlag[];
+  claimed_maturity: number | null;
+  effective_maturity: number | null;
+  auditor_override_maturity: number | null;
+  auditor_override_reason: string | null;
+  auditor_review_status: AuditorReviewStatus;
+  auditor_comment: string | null;
+}
+
+export interface AssessmentReport {
+  success: boolean;
+  assessment: AssessmentSummary;
+  domains: AssessmentDomainResult[];
+  assetSnapshots: ReportAssetSnapshot[];
+  openFindings: ReportFinding[];
+  conflictsAndOverrides: ReportConflictRow[];
+  executiveSummary: string;
+  frozen: { findings: boolean; executiveSummary: boolean };
+  poamItems: PoamItem[];
+  trackedInEarlierAudits: PoamItem[];
+  poamItemsLive: boolean;
+  poamGenerationMissing: boolean;
+}
+
+export interface DashboardRecentScan {
+  id: string;
+  asset_id: string | null;
+  score: number;
+  scan_profile: ScanProfile;
+  scanned_at: string;
+  asset_name: string | null;
+}
+
+export interface OrgDashboard {
+  success: boolean;
+  assets: { active: number };
+  scans: {
+    assetsWithScan: number;
+    latestAverageScore: number | null;
+    recent: DashboardRecentScan[];
+  };
+  assessments: { active: number; finalized: number };
+  pendingAuditorReviews: number;
+  poam: {
+    openByPriority: Record<PoamPriority, number>;
+    overdue: number;
+  };
+}
+
+export const dashboardApi = {
+  get: (orgId: string) =>
+    apiFetch<OrgDashboard>(`/orgs/${encodeURIComponent(orgId)}/dashboard`, {
+      method: "GET",
+    }),
 };
