@@ -425,6 +425,7 @@ function ReportContent({
 
   const report = state.report;
   const a = report.assessment;
+  const rs = report.reviewSummary;
   const tier = a.overall_risk_tier;
   const gaps = report.domains
     .map((d) => toNum(d.maturity_gap))
@@ -451,6 +452,7 @@ function ReportContent({
             <p className="text-sm text-gray-400">
               {orgName} - period {a.period_start} to {a.period_end}
               {a.finalized_at ? ` - finalized ${formatDate(a.finalized_at)}` : ""}
+              {rs ? ` - Controls reviewed: ${rs.reviewedControls} / ${rs.totalControls}` : ""}
             </p>
           </div>
           <button
@@ -548,6 +550,13 @@ function ReportContent({
                     ? "was"
                     : "were"}{" "}
                   calculated now, not at finalization.
+                </p>
+              )}
+              {rs && rs.reviewedControls < rs.totalControls && (
+                <p className="text-amber-200 font-medium">
+                  Controls reviewed: {rs.reviewedControls} / {rs.totalControls}.
+                  Some controls were not explicitly reviewed before this legacy
+                  audit was finalized.
                 </p>
               )}
               <p>

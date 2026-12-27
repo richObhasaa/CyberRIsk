@@ -9,9 +9,11 @@ import {
   ArrowLeft,
   CheckCircle2,
   Download,
+  FileBarChart2,
   Lock,
   RefreshCw,
   Save,
+  Server,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -23,10 +25,12 @@ import {
   ApiError,
   assessmentApi,
   evidenceApi,
+  type AssessmentAssetSnapshot,
   type AssessmentControlItem,
   type AssessmentSummary,
   type AuditorReviewStatus,
   type ControlReviewInput,
+  type ExcludedProdAsset,
   type VerificationFlag,
 } from "../../lib/apiClient";
 
@@ -86,6 +90,8 @@ function AuditorReviewContent() {
 
   const [assessment, setAssessment] = useState<AssessmentSummary | null>(null);
   const [controls, setControls] = useState<AssessmentControlItem[]>([]);
+  const [assetSnapshots, setAssetSnapshots] = useState<AssessmentAssetSnapshot[]>([]);
+  const [excludedProdAssets, setExcludedProdAssets] = useState<ExcludedProdAsset[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -132,6 +138,12 @@ function AuditorReviewContent() {
         setAssessment(res.assessment);
         const list = Array.isArray(res.controls) ? res.controls : [];
         setControls(list);
+        setAssetSnapshots(
+          Array.isArray(res.assetSnapshots) ? res.assetSnapshots : []
+        );
+        setExcludedProdAssets(
+          Array.isArray(res.excludedProdAssets) ? res.excludedProdAssets : []
+        );
 
         setDraftState((prev) => {
           const old = prev.scope === loadScope ? prev.map : NO_DRAFTS;
@@ -385,6 +397,13 @@ function AuditorReviewContent() {
     if (!orgId || !assessmentId) return;
     setFinalizeError(null);
 
+    if (counts.pending > 0) {
+      setFinalizeError(
+        `${counts.pending} control(s) are still Pending review. Every control must be explicitly reviewed and saved before finalizing.`
+      );
+      return;
+    }
+
     if (dirtyCount > 0) {
       setFinalizeError(unsavedMessage(dirtyCount));
       return;
@@ -439,6 +458,17 @@ function AuditorReviewContent() {
                   {assessment.status}
                 </span>
               )}
+              {controls.length > 0 && (
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                    counts.pending > 0
+                      ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+                      : "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+                  }`}
+                >
+                  Reviewed {controls.length - counts.pending} / {controls.length}
+                </span>
+              )}
             </div>
             <h1 className="text-2xl font-bold text-white truncate flex items-center gap-2">
               <ShieldCheck className="w-6 h-6 text-amber-400 shrink-0" />
@@ -464,6 +494,16 @@ function AuditorReviewContent() {
               />
               Refresh
             </button>
+
+            {assessment?.status === "finalized" && (
+              <Link
+                href={`/assessments/${encodeURIComponent(assessment.id)}/report`}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25"
+              >
+                <FileBarChart2 className="w-3.5 h-3.5" />
+                View Gap Report
+              </Link>
+            )}
 
             {isReviewable && (
               <>
@@ -537,6 +577,111 @@ function AuditorReviewContent() {
               <X className="w-4 h-4" />
             </button>
           </div>
+        )}
+
+        {/* Assessment Scope Panel */}
+        {assessment && (
+          <section className="rounded-2xl border border-white/10 bg-[#0a0d14]/85 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-gray-300 flex items-center gap-1.5">
+                <Server className="w-3.5 h-3.5 text-[#B19EEF]" />
+                Assessment Scope — In-Scope Assets ({assetSnapshots.length})
+              </h2>
+            </div>
+
+            {excludedProdAssets.length > 0 && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-500/45 bg-amber-500/10 p-3 space-y-2"
+              >
+                <div className="flex items-start gap-2 text-xs font-semibold text-amber-200">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    {excludedProdAssets.length} active production asset(s) are
+                    excluded from this assessment&apos;s scope
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {excludedProdAssets.map((asset) => (
+                    <div
+                      key={asset.id}
+                      className="rounded-lg border border-amber-500/25 bg-black/30 px-3 py-2 text-xs space-y-1"
+                    >
+                      <div className="font-semibold text-white truncate">
+                        {asset.name}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-gray-300">
+                        <span className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5">
+                          CIA {Number(asset.cia_impact_score).toFixed(1)}
+                        </span>
+                        <span
+                          className={`rounded border px-1.5 py-0.5 ${
+                            asset.open_findings_count > 0
+                              ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+                              : "border-white/10 bg-white/[0.04] text-gray-400"
+                          }`}
+                        >
+                          {asset.open_findings_count} open
+                        </span>
+                        {asset.high_or_critical_findings_count > 0 && (
+                          <span className="rounded border border-red-500/45 bg-red-500/20 px-1.5 py-0.5 font-semibold text-red-200">
+                            {asset.high_or_critical_findings_count} high/crit
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {assetSnapshots.length === 0 ? (
+              <p className="text-xs text-gray-500 italic">
+                No assets are in scope for this assessment.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {assetSnapshots.map((snap, idx) => {
+                  const openCount = snap.open_findings_count ?? 0;
+                  return (
+                    <div
+                      key={snap.id ?? `${snap.asset_id}-${idx}`}
+                      className="rounded-xl border border-white/10 bg-white/[0.025] px-3 py-2 text-xs space-y-1"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-semibold text-white truncate">
+                          {snap.name ?? snap.asset_name ?? snap.asset_id}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-mono font-semibold ${
+                            openCount > 0
+                              ? "border-red-500/45 bg-red-500/15 text-red-300"
+                              : "border-white/10 bg-white/[0.04] text-gray-400"
+                          }`}
+                        >
+                          {openCount} findings
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-gray-400">
+                        <span>{snap.asset_type.replace(/_/g, " ")}</span>
+                        <span>·</span>
+                        <span>{snap.environment ?? "—"}</span>
+                        <span>·</span>
+                        <span>CIA {Number(snap.cia_impact_score).toFixed(1)}</span>
+                        <span>·</span>
+                        <span className="text-gray-300">
+                          {snap.latest_scan_score !== null &&
+                          snap.latest_scan_score !== undefined
+                            ? `Scan ${Number(snap.latest_scan_score).toFixed(0)}`
+                            : "No scan"}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         )}
 
         {/* Flag Filter Pills */}
@@ -629,6 +774,16 @@ function AuditorReviewContent() {
                         <p className="text-xs text-sky-300 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 inline-block mt-1">
                           Marked N/A: {ca.na_justification || "No justification"}
                         </p>
+                      )}
+                      {(ca.contributor_note ?? "").trim().length > 0 && (
+                        <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 mt-1.5 space-y-0.5">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                            Implementation Notes
+                          </div>
+                          <p className="text-xs text-gray-200 whitespace-pre-wrap break-words">
+                            {ca.contributor_note}
+                          </p>
+                        </div>
                       )}
                     </div>
 
@@ -1003,6 +1158,20 @@ function AuditorReviewContent() {
                 locked against deletion.
               </div>
 
+              {counts.pending > 0 && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/15 p-3.5 text-xs text-red-100 leading-relaxed"
+                >
+                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>
+                    {counts.pending} control(s) are still Pending review. Every
+                    control must be explicitly reviewed and saved before
+                    finalizing.
+                  </span>
+                </div>
+              )}
+
               {finalizeError && (
                 <div
                   role="alert"
@@ -1059,6 +1228,7 @@ function AuditorReviewContent() {
                 form="finalize-form"
                 disabled={
                   finalizing ||
+                  counts.pending > 0 ||
                   auditorSummary.trim().length < 10 ||
                   !confirmIrreversible
                 }

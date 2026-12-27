@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import {
   AlertCircle,
   AlertTriangle,
@@ -13,7 +13,10 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  Trash2,
+  Undo2,
 } from "lucide-react";
+import Modal from "../../components/Modal";
 import ProtectedRoute from "../../components/ProtectedRoute";
 import RenewalList from "../../components/RenewalList";
 import { useOrg } from "../../context/OrgContext";
@@ -143,6 +146,7 @@ function saveKey(orgId: string, assessmentId: string, controlId: string) {
 }
 
 function WorkspaceContent() {
+  const router = useRouter();
   const params = useParams<{ id: string }>();
   const assessmentId = Array.isArray(params?.id) ? params.id[0] : params?.id ?? "";
   const { user, activeOrg, role } = useOrg();
@@ -175,6 +179,14 @@ function WorkspaceContent() {
   const [selectedDomain, setSelectedDomain] = useState<string>("GV");
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("all");
   const [submitting, setSubmitting] = useState(false);
+
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [withdrawError, setWithdrawError] = useState<string | null>(null);
 
   // Evidence picker drawer target
   const [pickerControlId, setPickerControlId] = useState<string | null>(null);
@@ -581,6 +593,54 @@ function WorkspaceContent() {
     }
   }
 
+  async function handleConfirmDeleteDraft() {
+    if (!activeOrg?.id || !assessment) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await assessmentApi.remove(activeOrg.id, assessment.id);
+      router.push("/assessments");
+    } catch (err) {
+      if (!aliveRef.current) return;
+      setDeleteError(
+        err instanceof ApiError
+          ? `${err.code}: ${err.message}`
+          : err instanceof Error
+            ? err.message
+            : "Failed to delete draft assessment."
+      );
+      setDeleting(false);
+    }
+  }
+
+  async function handleConfirmWithdraw() {
+    if (!activeOrg?.id || !assessment) return;
+    setWithdrawing(true);
+    setWithdrawError(null);
+    setError(null);
+    setNotice(null);
+    try {
+      await assessmentApi.withdraw(activeOrg.id, assessment.id);
+      if (!aliveRef.current) return;
+      setWithdrawOpen(false);
+      setNotice(
+        "Submission withdrawn. This assessment is back in Draft and any saved auditor decisions have been reset to Pending."
+      );
+      await loadWorkspace();
+    } catch (err) {
+      if (!aliveRef.current) return;
+      setWithdrawError(
+        err instanceof ApiError
+          ? `${err.code}: ${err.message}`
+          : err instanceof Error
+            ? err.message
+            : "Failed to withdraw submission."
+      );
+    } finally {
+      if (aliveRef.current) setWithdrawing(false);
+    }
+  }
+
   const pickerControl = useMemo(
     () => controls.find((c) => c.id === pickerControlId) ?? null,
     [controls, pickerControlId]
@@ -672,6 +732,34 @@ function WorkspaceContent() {
                 <FileBarChart2 className="w-4 h-4" />
                 View Final Report
               </Link>
+            )}
+
+            {isLeadOrAdmin && assessment?.status === "draft" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteError(null);
+                  setDeleteOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/20 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete Draft
+              </button>
+            )}
+
+            {isLeadOrAdmin && assessment?.status === "submitted" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setWithdrawError(null);
+                  setWithdrawOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                Withdraw Submission
+              </button>
             )}
 
             {isLeadOrAdmin &&
@@ -933,6 +1021,93 @@ function WorkspaceContent() {
           </>
         )}
       </div>
+
+      {/* Delete Draft Modal */}
+      {deleteOpen && assessment && (
+        <Modal
+          title="Delete Draft Assessment"
+          subtitle={`${assessment.title} (${assessment.period_start} → ${assessment.period_end})`}
+          onClose={() => {
+            if (!deleting) setDeleteOpen(false);
+          }}
+        >
+          <p className="text-xs text-gray-300 leading-relaxed">
+            Deleting this draft permanently removes its answers and scope and
+            frees the assessment period.
+          </p>
+          {deleteError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200"
+            >
+              {deleteError}
+            </div>
+          )}
+          <div className="flex items-center justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setDeleteOpen(false)}
+              className="rounded-xl border border-white/15 px-4 py-2 text-xs text-gray-300 hover:text-white disabled:opacity-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => void handleConfirmDeleteDraft()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-red-500 text-white px-4 py-2 text-xs font-semibold hover:bg-red-400 disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {deleting ? "Deleting..." : "Delete Draft"}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* Withdraw Submission Modal */}
+      {withdrawOpen && assessment && (
+        <Modal
+          title="Withdraw Submission"
+          subtitle={assessment.title}
+          onClose={() => {
+            if (!withdrawing) setWithdrawOpen(false);
+          }}
+        >
+          <p className="text-xs text-gray-300 leading-relaxed">
+            Withdrawing returns this assessment to Draft so you can edit
+            controls and resubmit. Any auditor decisions already saved on
+            controls will be reset to Pending.
+          </p>
+          {withdrawError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200"
+            >
+              {withdrawError}
+            </div>
+          )}
+          <div className="flex items-center justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              disabled={withdrawing}
+              onClick={() => setWithdrawOpen(false)}
+              className="rounded-xl border border-white/15 px-4 py-2 text-xs text-gray-300 hover:text-white disabled:opacity-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={withdrawing}
+              onClick={() => void handleConfirmWithdraw()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 text-black px-4 py-2 text-xs font-semibold hover:bg-amber-300 disabled:opacity-50 cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              {withdrawing ? "Withdrawing..." : "Withdraw Submission"}
+            </button>
+          </div>
+        </Modal>
+      )}
 
       {/* Evidence Picker Drawer */}
       {pickerControl && activeOrg && (

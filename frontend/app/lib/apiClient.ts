@@ -93,13 +93,23 @@ export function safeNextPath(
   fallback = "/dashboard"
 ): string {
   if (!raw || typeof raw !== "string") return fallback;
-  if (!raw.startsWith("/") || raw.startsWith("//") || raw.includes("://")) {
+  if (raw.includes("\\") || /[\x00-\x1f\x7f]/.test(raw)) return fallback;
+  if (!raw.startsWith("/") || raw.startsWith("//")) return fallback;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw, "https://assetra.invalid");
+  } catch {
     return fallback;
   }
-  if (raw.startsWith("/auth") || raw.startsWith("/logout")) {
+  if (parsed.origin !== "https://assetra.invalid") return fallback;
+  const normalized = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  if (!normalized.startsWith("/") || normalized.startsWith("//")) {
     return fallback;
   }
-  return raw;
+  if (normalized.startsWith("/auth") || normalized.startsWith("/logout")) {
+    return fallback;
+  }
+  return normalized;
 }
 
 async function parseErrorResponse(res: Response): Promise<ApiError> {
@@ -230,6 +240,43 @@ export const authApi = {
       method: "GET",
       skipAuthRefresh: true,
     }),
+
+  forgotPassword: (payload: { email: string }) =>
+    apiFetch<{ success: boolean; message?: string }>("/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      skipAuthRefresh: true,
+    }),
+
+  resetPassword: (payload: {
+    access_token?: string;
+    token_hash?: string;
+    password: string;
+  }) =>
+    apiFetch<{ success: boolean; message?: string }>("/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      skipAuthRefresh: true,
+    }),
+
+  changePassword: (payload: {
+    current_password: string;
+    new_password: string;
+  }) =>
+    apiFetch<{ success: boolean; message?: string }>("/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  resendConfirmation: (payload: { email: string }) =>
+    apiFetch<{ success: boolean; message?: string }>(
+      "/auth/resend-confirmation",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+        skipAuthRefresh: true,
+      }
+    ),
 };
 
 export type AssetType =
@@ -482,6 +529,21 @@ export const scannerApi = {
     }),
 };
 
+export interface AuditLogEntry {
+  id: string;
+  organization_id: string | null;
+  actor_user_id: string;
+  actor_name: string | null;
+  actor_email: string | null;
+  entity_type: string;
+  entity_id: string;
+  action: string;
+  before_json: unknown;
+  after_json: unknown;
+  ip_address: string | null;
+  created_at: string;
+}
+
 export const orgApi = {
   list: () =>
     apiFetch<{ success: boolean; organizations: Organization[] }>("/orgs", {
@@ -551,6 +613,40 @@ export const orgApi = {
         method: "DELETE",
       }
     ),
+
+  cancelInvite: (orgId: string, inviteId: string) =>
+    apiFetch<{ success: boolean }>(
+      `/orgs/${encodeURIComponent(orgId)}/invites/${encodeURIComponent(inviteId)}`,
+      {
+        method: "DELETE",
+      }
+    ),
+
+  listAuditLogs: (
+    orgId: string,
+    params?: {
+      limit?: number;
+      offset?: number;
+      action?: string;
+      entity_type?: string;
+    }
+  ) => {
+    const query = new URLSearchParams();
+    if (params?.limit !== undefined) query.set("limit", String(params.limit));
+    if (params?.offset !== undefined)
+      query.set("offset", String(params.offset));
+    if (params?.action) query.set("action", params.action);
+    if (params?.entity_type) query.set("entity_type", params.entity_type);
+    const qs = query.toString();
+    return apiFetch<{
+      success: boolean;
+      logs: AuditLogEntry[];
+      total: number;
+    }>(
+      `/orgs/${encodeURIComponent(orgId)}/audit-logs${qs ? `?${qs}` : ""}`,
+      { method: "GET" }
+    );
+  },
 };
 
 /* =====================================================
@@ -883,6 +979,20 @@ export interface AuditorQueueItem {
   stale_count: number;
 }
 
+export interface ExcludedProdAsset {
+  id: string;
+  name: string;
+  asset_type: AssetType;
+  url: string | null;
+  environment: AssetEnvironment;
+  confidentiality: CiaLevel;
+  integrity: CiaLevel;
+  availability: CiaLevel;
+  cia_impact_score: number;
+  open_findings_count: number;
+  high_or_critical_findings_count: number;
+}
+
 export const assessmentApi = {
   list: (orgId: string) =>
     apiFetch<{ success: boolean; assessments: AssessmentSummary[] }>(
@@ -907,10 +1017,23 @@ export const assessmentApi = {
       domains: AssessmentDomainResult[];
       controls: AssessmentControlItem[];
       assetSnapshots: AssessmentAssetSnapshot[];
+      excludedProdAssets?: ExcludedProdAsset[];
       needsFreshEvidence: NeedsFreshEvidenceEntry[];
     }>(
       `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}`,
       { method: "GET" }
+    ),
+
+  remove: (orgId: string, assessmentId: string) =>
+    apiFetch<{ success: boolean }>(
+      `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}`,
+      { method: "DELETE" }
+    ),
+
+  withdraw: (orgId: string, assessmentId: string) =>
+    apiFetch<{ success: boolean; assessment: AssessmentSummary }>(
+      `/orgs/${encodeURIComponent(orgId)}/assessments/${encodeURIComponent(assessmentId)}/withdraw`,
+      { method: "POST" }
     ),
 
   report: (orgId: string, assessmentId: string) =>
@@ -1228,6 +1351,14 @@ export interface ReportConflictRow {
   auditor_comment: string | null;
 }
 
+export interface ReportReviewSummary {
+  totalControls: number;
+  reviewedControls: number;
+  approvedControls: number;
+  overriddenControls: number;
+  notApplicableControls: number;
+}
+
 export interface AssessmentReport {
   success: boolean;
   assessment: AssessmentSummary;
@@ -1235,6 +1366,7 @@ export interface AssessmentReport {
   assetSnapshots: ReportAssetSnapshot[];
   openFindings: ReportFinding[];
   conflictsAndOverrides: ReportConflictRow[];
+  reviewSummary?: ReportReviewSummary;
   executiveSummary: string;
   frozen: { findings: boolean; executiveSummary: boolean };
   poamItems: PoamItem[];

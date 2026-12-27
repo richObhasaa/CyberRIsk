@@ -8,6 +8,7 @@ import {
   Check,
   Copy,
   MailPlus,
+  ScrollText,
   Trash2,
   Users,
 } from "lucide-react";
@@ -67,6 +68,8 @@ function formatDate(iso?: string) {
 function MembersContent() {
   const { user, activeOrg, role } = useOrg();
   const isAdmin = role === "org_admin";
+  const canViewAuditLog =
+    role === "org_admin" || role === "security_lead" || role === "auditor";
 
   const [members, setMembers] = useState<OrgMember[]>([]);
   const [invites, setInvites] = useState<OrgInvite[]>([]);
@@ -213,6 +216,26 @@ function MembersContent() {
     }
   }
 
+  async function handleCancelInvite(invite: OrgInvite) {
+    if (!activeOrg?.id) return;
+    setError(null);
+    setMutatingId(invite.id);
+    try {
+      await orgApi.cancelInvite(activeOrg.id, invite.id);
+      setInvites((prev) => prev.filter((i) => i.id !== invite.id));
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError({ code: err.code, message: err.message });
+      } else if (err instanceof Error) {
+        setError({ message: err.message });
+      } else {
+        setError({ message: "Failed to cancel invite." });
+      }
+    } finally {
+      setMutatingId(null);
+    }
+  }
+
   if (!activeOrg) {
     return (
       <div className="min-h-screen w-full bg-[#020403] text-white pt-32 px-4">
@@ -253,13 +276,24 @@ function MembersContent() {
               <span className="text-white font-medium">{activeOrg.name}</span>.
             </p>
           </div>
-          <span
-            className={`self-start sm:self-auto rounded-full border px-3 py-1 text-xs font-semibold uppercase tracking-wider ${
-              role ? ROLE_BADGE_STYLES[role] : "border-white/15 text-gray-300"
-            }`}
-          >
-            Your Role: {role ? ROLE_LABELS[role] : "—"}
-          </span>
+          <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+            {canViewAuditLog && (
+              <Link
+                href="/org/audit-log"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-white/[0.08] hover:text-white transition-colors"
+              >
+                <ScrollText className="w-3.5 h-3.5 text-[#B19EEF]" />
+                Audit Log
+              </Link>
+            )}
+            <span
+              className={`rounded-full border px-3 py-1 text-xs font-semibold uppercase tracking-wider ${
+                role ? ROLE_BADGE_STYLES[role] : "border-white/15 text-gray-300"
+              }`}
+            >
+              Your Role: {role ? ROLE_LABELS[role] : "—"}
+            </span>
+          </div>
         </div>
 
         {/* Error Banner */}
@@ -527,54 +561,70 @@ function MembersContent() {
                     <th className="px-6 py-3 font-semibold">Audience Tag</th>
                     <th className="px-6 py-3 font-semibold">Expires</th>
                     <th className="px-6 py-3 font-semibold">Created</th>
+                    <th className="px-6 py-3 font-semibold text-right">
+                      Actions
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.06]">
                   {invites.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={5}
+                        colSpan={6}
                         className="px-6 py-8 text-center text-sm text-gray-500"
                       >
                         No pending invites.
                       </td>
                     </tr>
                   ) : (
-                    invites.map((invite) => (
-                      <tr
-                        key={invite.id}
-                        className="hover:bg-white/[0.02] transition-colors"
-                      >
-                        <td className="px-6 py-4 text-xs text-white font-medium">
-                          {invite.email}
-                        </td>
-                        <td className="px-6 py-4">
-                          <span
-                            className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                              ROLE_BADGE_STYLES[invite.role] ??
-                              "bg-white/10 text-gray-300 border-white/20"
-                            }`}
-                          >
-                            {ROLE_LABELS[invite.role] ?? invite.role}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 text-xs text-gray-300">
-                          {invite.audience_tag ? (
-                            <span className="rounded-md border border-white/10 bg-white/[0.05] px-2 py-0.5 font-mono">
-                              {invite.audience_tag}
+                    invites.map((invite) => {
+                      const busy = mutatingId === invite.id;
+                      return (
+                        <tr
+                          key={invite.id}
+                          className="hover:bg-white/[0.02] transition-colors"
+                        >
+                          <td className="px-6 py-4 text-xs text-white font-medium">
+                            {invite.email}
+                          </td>
+                          <td className="px-6 py-4">
+                            <span
+                              className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                                ROLE_BADGE_STYLES[invite.role] ??
+                                "bg-white/10 text-gray-300 border-white/20"
+                              }`}
+                            >
+                              {ROLE_LABELS[invite.role] ?? invite.role}
                             </span>
-                          ) : (
-                            <span className="text-gray-600">—</span>
-                          )}
-                        </td>
-                        <td className="px-6 py-4 text-xs text-gray-400">
-                          {formatDate(invite.expires_at)}
-                        </td>
-                        <td className="px-6 py-4 text-xs text-gray-400">
-                          {formatDate(invite.created_at)}
-                        </td>
-                      </tr>
-                    ))
+                          </td>
+                          <td className="px-6 py-4 text-xs text-gray-300">
+                            {invite.audience_tag ? (
+                              <span className="rounded-md border border-white/10 bg-white/[0.05] px-2 py-0.5 font-mono">
+                                {invite.audience_tag}
+                              </span>
+                            ) : (
+                              <span className="text-gray-600">—</span>
+                            )}
+                          </td>
+                          <td className="px-6 py-4 text-xs text-gray-400">
+                            {formatDate(invite.expires_at)}
+                          </td>
+                          <td className="px-6 py-4 text-xs text-gray-400">
+                            {formatDate(invite.created_at)}
+                          </td>
+                          <td className="px-6 py-4 text-right">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleCancelInvite(invite)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-500/25 bg-red-500/10 px-2.5 py-1.5 text-xs font-medium text-red-300 hover:bg-red-500/20 hover:text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                              {busy ? "Canceling..." : "Cancel"}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

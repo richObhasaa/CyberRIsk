@@ -461,6 +461,7 @@ export async function buildAssessmentReportPdf(
   const generated = (opts.generatedAt ?? new Date()).toISOString().slice(0, 10);
   const today = todayUtc();
   const a = report.assessment;
+  const rs = report.reviewSummary;
   const tier = a.overall_risk_tier ?? null;
 
   // Cover band
@@ -476,6 +477,7 @@ export async function buildAssessmentReportPdf(
   const meta = [
     `Period ${a.period_start} to ${a.period_end}`,
     a.finalized_at ? `Finalized ${a.finalized_at.slice(0, 10)}` : null,
+    rs ? `Controls reviewed: ${rs.reviewedControls} of ${rs.totalControls}` : null,
     `Exported ${generated}`,
   ]
     .filter(Boolean)
@@ -511,6 +513,11 @@ export async function buildAssessmentReportPdf(
   });
   w.y += 28;
 
+  if (rs && rs.reviewedControls < rs.totalControls) {
+    w.note(
+      `Controls reviewed: ${rs.reviewedControls} of ${rs.totalControls}. ${rs.totalControls - rs.reviewedControls} control(s) were not explicitly reviewed before this legacy audit was finalized.`
+    );
+  }
   if (!report.frozen.findings) {
     w.note(
       "Open findings and asset scan scores in this report were calculated at export time. They were not frozen when the audit was finalized."
