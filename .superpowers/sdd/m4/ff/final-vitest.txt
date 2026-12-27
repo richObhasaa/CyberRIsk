@@ -1,0 +1,31 @@
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mC:/Users/geral/Documents/code/Projects/webdev/CyberRIsk/backend[39m
+
+ [32m✓[39m tests/m1/middleware.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 266[2mms[22m[39m
+ [32m✓[39m tests/m3/evidence.test.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 443[2mms[22m[39m
+ [32m✓[39m tests/m1/auth-rbac.test.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 437[2mms[22m[39m
+ [32m✓[39m tests/m1/migrations.test.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 91[2mms[22m[39m
+ [32m✓[39m tests/m1/organizations.test.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 705[2mms[22m[39m
+ [32m✓[39m tests/m2/ssrf-and-diff.test.ts [2m([22m[2m59 tests[22m[2m)[22m[32m 71[2mms[22m[39m
+ [32m✓[39m tests/m4/scan-conclusive.test.ts [2m([22m[2m85 tests[22m[2m)[22m[33m 758[2mms[22m[39m
+ [32m✓[39m tests/m2/assets-domains-scanner.test.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 784[2mms[22m[39m
+   [33m[2m✓[22m[39m M2 Task 3 — Domain Ownership, Org Asset Registry & Scan Persistence API[2m > [22mDomain ownership verification[2m > [22mregisters normalized domains, rejects URLs/IPs/duplicates, and enforces RBAC [33m 309[2mms[22m[39m
+ [32m✓[39m tests/m3/assessments-workflow.test.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 1238[2mms[22m[39m
+ [32m✓[39m tests/m1/rate-limit.test.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 477[2mms[22m[39m
+   [33m[2m✓[22m[39m rate limiters end to end[2m > [22mlocks one email out without touching other users that share the address [33m 317[2mms[22m[39m
+ [32m✓[39m tests/m2/analyzers.test.ts [2m([22m[2m21 tests[22m[2m)[22m[32m 63[2mms[22m[39m
+ [32m✓[39m tests/m3/engine.test.ts [2m([22m[2m18 tests[22m[2m)[22m[32m 34[2mms[22m[39m
+ [32m✓[39m tests/m4/final-fixes.test.ts [2m([22m[2m26 tests[22m[2m)[22m[33m 1877[2mms[22m[39m
+   [33m[2m✓[22m[39m M4 final fix wave[2m > [22mI2 block pages are not a real answer[2m > [22mdoes not close a POA&M item when the re-scan only got a 403 page [33m 334[2mms[22m[39m
+ [32m✓[39m tests/m4/reports-and-carryforward.test.ts [2m([22m[2m21 tests[22m[2m)[22m[33m 1974[2mms[22m[39m
+ [32m✓[39m tests/m4/docs-parity.test.ts [2m([22m[2m15 tests[22m[2m)[22m[33m 1512[2mms[22m[39m
+   [33m[2m✓[22m[39m swagger.yaml documents the real API[2m > [22manswers 401 without a login on every documented secured operation [33m 607[2mms[22m[39m
+   [33m[2m✓[22m[39m parity check catches drift[2m > [22mfails when a documented path is removed [33m 353[2mms[22m[39m
+ [32m✓[39m tests/m4/poam.test.ts [2m([22m[2m25 tests[22m[2m)[22m[33m 2338[2mms[22m[39m
+   [33m[2m✓[22m[39m POA&M generation, permissions and re-verification[2m > [22mgeneration on finalize[2m > [22mcreates a control gap item and one deduplicated item per finding type, and no duplicates for period 2 [33m 387[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m16 passed[39m[22m[90m (16)[39m
+[2m      Tests [22m [1m[32m354 passed[39m[22m[90m (354)[39m
+[2m   Start at [22m 13:16:39
+[2m   Duration [22m 6.43s[2m (transform 4.73s, setup 0ms, collect 30.98s, tests 13.07s, environment 10ms, prepare 7.62s)[22m
+

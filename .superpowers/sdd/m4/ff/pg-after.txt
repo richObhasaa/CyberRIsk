@@ -1,0 +1,33 @@
+## login 11 tries same email [200,200,200,200,200,200,200,200,200,200,429] | other email 200
+## api token A x5 (limit 4) [200,200,200,200,429] | token B 200
+ ✓ rl.test.ts (1 test) 283ms
+## sql errors []
+## carry {"clonedControls":36,"skippedRetiredAssets":0,"expiredEvidenceSkipped":[],"rejectedEvidenceSkipped":[],"unconfirmedControls":36}
+## submit unconfirmed [422,36]
+## report2 before [0,37]
+## report2 after items closed in audit1 [own, tracked] [0,37,1]
+## reverify on 403 [false,true,"open"]
+## finalized audit: workspace findings vs report findings [2,2]
+## reverify after URL change [false,"open"]
+## claim 5, no evidence, url never scanned [2.5,["UNVERIFIED_CLAIM"]]
+## draft after scan: snapshot scan id, findings ["aa76b335-b139-4337-a90c-b09ba994479a",1]
+## submit with retired asset [200,null]
+## save scoping as the panel does [409,"ASSESSMENT_NOT_EDITABLE"]
+## recreate [409,"PERIOD_OVERLAP"]
+## delete draft 404
+## upload 201
+## self verify, finalize [403,409,"UNVERIFIED_EVIDENCE_PENDING"]
+## all sql errors []
+## owner auditor signs off own item [403,null]
+## submitted flags ["UNVERIFIED_CLAIM","EVIDENCE_CONFLICT"]
+## flap: finalize status, code, flags [409,"UNRESOLVED_EVIDENCE_CONFLICTS",["UNVERIFIED_CLAIM","EVIDENCE_CONFLICT"],2]
+## attach foreign-site scan [422,"SCAN_TARGET_MISMATCH"]
+## all sql errors final []
+ ✓ life.test.ts (8 tests) 6021ms
+   ✓ lifecycle on real postgres  1325ms
+   ✓ carry forward + finalize 2, then closing item 1 empties report 2  972ms
+   ✓ url change closes item  862ms
+   ✓ draft does not see a scan; retired asset dead end  796ms
+   ✓ uploader turned auditor verifies own evidence and finalizes  676ms
+   ✓ extra: owner auditor, flap during review, foreign ids, attach other site  892ms
+      Tests  9 passed (9)

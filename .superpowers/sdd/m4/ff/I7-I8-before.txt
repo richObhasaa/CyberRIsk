@@ -1,0 +1,7 @@
+   × M4 final fix wave > I7 a retired asset no longer blocks submitting > drops the retired asset on submit and records which one 120ms
+     → expected 422 to be 200 // Object.is equality
+   ✓ M4 final fix wave > I7 a retired asset no longer blocks submitting > keeps active assets and reports nothing dropped when none were retired 36ms
+   × M4 final fix wave > I8 a draft that could not be cleaned up is logged > logs the assessment id when creation fails and the draft cannot be removed 11ms
+     → expected false to be true // Object.is equality
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+      Tests  2 failed | 1 passed | 16 skipped (19)

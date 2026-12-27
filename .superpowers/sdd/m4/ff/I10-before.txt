@@ -1,0 +1,7 @@
+   × M4 final fix wave > I10 nobody signs off their own work > blocks an auditor from verifying or rejecting evidence they uploaded 92ms
+     → expected 200 to be 403 // Object.is equality
+   × M4 final fix wave > I10 nobody signs off their own work > blocks an auditor from signing off a POA&M item they own, but a clean re-scan may close it 112ms
+     → expected 200 to be 403 // Object.is equality
+   ✓ M4 final fix wave > I10 nobody signs off their own work > lets another auditor sign off the item 58ms
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+      Tests  2 failed | 1 passed | 19 skipped (22)

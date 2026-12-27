@@ -1,0 +1,5 @@
+   × M4 final fix wave > I5 a finalized audit's workspace matches its report > shows the frozen findings and evidence, judged on the finalization date 212ms
+     → expected [] to have a length of 2 but got +0
+   ✓ M4 final fix wave > I5 a finalized audit's workspace matches its report > still shows live findings while the audit is not final 39ms
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+      Tests  1 failed | 1 passed | 11 skipped (13)

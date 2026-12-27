@@ -1,0 +1,8 @@
+   × M4 final fix wave > I9 a scan updates the drafts that contain the asset > points the draft at the new scan and re-scores it without touching the saved answer 121ms
+     → expected null to be '14e0779b-e301-426f-bde2-197346d4e933' // Object.is equality
+   ✓ M4 final fix wave > I9 a scan updates the drafts that contain the asset > leaves a submitted audit on the scan it was submitted with 47ms
+   ✓ M4 final fix wave > I9 a scan updates the drafts that contain the asset > does not fail the scan when the hook fails, and says so in the log 12ms
+   × M4 final fix wave > I9 a scan updates the drafts that contain the asset > also updates drafts when a quick scan is attached to the asset 17ms
+     → expected null to be '24a3bb32-4f10-45b8-8d8b-e78091e4dd3e' // Object.is equality
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+      Tests  2 failed | 2 passed | 7 skipped (11)
