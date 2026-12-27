@@ -25,30 +25,30 @@ const BentoGrid: React.FC = () => {
         <section className="bg-black text-white py-20 px-6 sm:px-12 lg:px-24">
             <div className="max-w-7xl mx-auto">
                 <div className="mb-12 text-center">
-                    <h2 className="text-4xl font-bold mb-4">Precision Intelligence</h2>
-                    <p className="text-gray-400 max-w-2xl mx-auto">Leverage state-of-the-art infrastructure designed for modern security and risk management.</p>
+                    <h2 className="text-4xl font-bold mb-4">Built for Auditors</h2>
+                    <p className="text-gray-400 max-w-2xl mx-auto">Deterministic checks and a clear trail behind every decision.</p>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 md:grid-rows-2 gap-6 h-full md:h-[600px]">
                     <BentoItem
-                        title="Real-time Monitoring"
-                        description="Continuous surveillance of your digital perimeter with sub-second latency."
+                        title="On-Demand Scanning"
+                        description="Run a passive scan whenever you need one and see what changed since the last."
                         className="md:col-span-2 md:row-span-1"
                         graphic={<div className="h-20 w-full bg-gradient-to-r from-cyan-500/20 to-transparent rounded-lg border border-cyan-500/30" />}
                     />
                     <BentoItem
-                        title="AI Analytics"
-                        description="Predictive modeling for potential threats."
+                        title="Risk Scoring"
+                        description="Residual risk from asset criticality, scan findings and verified maturity."
                         className="md:col-span-1 md:row-span-2"
                     />
                     <BentoItem
                         title="Secure Vault"
-                        description="Military-grade encryption for your most sensitive assets."
+                        description="Evidence sits in a private bucket and is shared only through short-lived links."
                         className="md:col-span-1 md:row-span-1"
                     />
                     <BentoItem
-                        title="Global Compliance"
-                        description="Automatic alignment with regional regulations."
+                        title="NIST CSF 2.0"
+                        description="Assess all six functions and get a gap report with a remediation plan."
                         className="md:col-span-1 md:row-span-1"
                     />
                 </div>

@@ -1,32 +1,30 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter, usePathname } from "next/navigation";
-import { getAccessToken } from "./auth";
+import { useEffect } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useOrg } from "../context/OrgContext";
 
 export function useRequireAuth() {
   const router = useRouter();
   const pathname = usePathname();
-  const [loading, setLoading] = useState(true);
+  const { user, loading } = useOrg();
 
   useEffect(() => {
-    const token = getAccessToken();
+    if (loading) return;
+
     const isAuthPage = pathname.startsWith("/auth");
 
-    if (!token && !isAuthPage) {
-      router.replace("/auth");
-      // Don't setLoading(false) — keep blocking until navigation completes
+    if (!user && !isAuthPage) {
+      const search = typeof window !== "undefined" ? window.location.search : "";
+      const next = encodeURIComponent(`${pathname}${search}`);
+      router.replace(`/auth?next=${next}`);
       return;
     }
 
-    if (token && isAuthPage) {
-      router.replace("/");
-      return;
+    if (user && isAuthPage) {
+      router.replace("/dashboard");
     }
+  }, [loading, user, pathname, router]);
 
-    // Only unblock rendering when we're certain: authenticated + correct page
-    setLoading(false);
-  }, [pathname]);
-
-  return { loading };
+  return { loading: loading || (!user && !pathname.startsWith("/auth")), user };
 }

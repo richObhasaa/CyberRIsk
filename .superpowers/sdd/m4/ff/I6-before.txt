@@ -1,0 +1,6 @@
+   × M4 final fix wave > I6 tracked items keep their record when they are closed > lists closed and accepted items of another audit 243ms
+     → expected [] to deeply equal [ 'accepted_risk', 'remediated' ]
+   ✓ M4 final fix wave > I6 tracked items keep their record when they are closed > leaves out gaps this audit has its own item for 71ms
+   ✓ M4 final fix wave > I6 tracked items keep their record when they are closed > shows one item per gap, preferring an active one, then the newest 67ms
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+      Tests  1 failed | 2 passed | 13 skipped (16)

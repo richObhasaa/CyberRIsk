@@ -1,0 +1,14 @@
+   ✓ M4 final fix wave > I2 block pages are not a real answer > does not close a POA&M item when the re-scan only got a 403 page 172ms
+   × M4 final fix wave > I3 a scan of a different host is not proof > re-verify is inconclusive and runs no scan when the asset address changed 80ms
+     → expected { Object (success, verified, ...) } to match object { verified: false, …(2) }
+   × M4 final fix wave > I3 a scan of a different host is not proof > an old scan of another host does not count as passing after the asset URL changed 32ms
+     → expected [] to include 'UNVERIFIED_CLAIM'
+   × M4 final fix wave > I3 a scan of a different host is not proof > a clean scan of another host does not resolve findings of the old host 15ms
+     → expected false to be true // Object.is equality
+   × M4 final fix wave > I3 a scan of a different host is not proof > refuses to attach a scan of another host to an asset 9ms
+     → expected 201 to be 422 // Object.is equality
+   × M4 final fix wave > I4 a finding that comes back during review > is kept in the final audit when the snapshot scan had it 48ms
+     → expected 200 to be 409 // Object.is equality
+   ✓ M4 final fix wave > I4 a finding that comes back during review > leaves out finding types that are new since the snapshot 43ms
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 5 ⎯⎯⎯⎯⎯⎯⎯
+      Tests  5 failed | 2 passed (7)

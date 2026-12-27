@@ -1,0 +1,4 @@
+   × M4 final fix wave > Minor 4 a scan without its findings is not kept > removes the scan row when its findings cannot be saved 74ms
+     → expected [ { …(14) } ] to have a length of +0 but got 1
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+      Tests  1 failed | 25 skipped (26)
