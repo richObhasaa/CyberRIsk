@@ -235,6 +235,139 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "429": { $ref: "#/components/responses/RateLimited" }
 
+  /auth/forgot-password:
+    post:
+      tags: [Auth]
+      summary: "Request a password reset email"
+      description: |
+        Always returns 200 to prevent account enumeration unless upstream auth returns 429 or 503.
+      operationId: forgotPassword
+      security: []
+      x-roles: [none]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200":
+          description: "Reset link requested"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message]
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/reset-password:
+    post:
+      tags: [Auth]
+      summary: "Complete a password reset using a recovery token"
+      description: |
+        Accepts either `access_token` (from the recovery redirect hash) or `token_hash` (OTP recovery
+        link) along with the new `password`. Clears existing auth cookies on success.
+      operationId: resetPassword
+      security: []
+      x-roles: [none]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                access_token: { type: string, minLength: 1 }
+                token_hash: { type: string, minLength: 1 }
+                password: { type: string, minLength: 8, maxLength: 128 }
+      responses:
+        "200":
+          description: "Password updated"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message]
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/change-password:
+    post:
+      tags: [Auth]
+      summary: "Change the signed-in user's password"
+      description: |
+        Verifies `current_password` before setting `new_password` and rotates session cookies.
+      operationId: changePassword
+      x-roles: [any_authenticated]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string, minLength: 1 }
+                new_password: { type: string, minLength: 8, maxLength: 128 }
+      responses:
+        "200":
+          description: "Password changed"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message]
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/resend-confirmation:
+    post:
+      tags: [Auth]
+      summary: "Resend signup confirmation email"
+      description: |
+        Always returns 200 to prevent account enumeration unless upstream auth returns 429 or 503.
+      operationId: resendConfirmation
+      security: []
+      x-roles: [none]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200":
+          description: "Confirmation email requested"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message]
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
   /orgs:
     get:
       tags: [Organizations]
@@ -344,6 +477,86 @@ paths:
                 properties:
                   success: { type: boolean, example: true }
                   invite: { $ref: "#/components/schemas/Invite" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/invites/{inviteId}:
+    delete:
+      tags: [Organizations]
+      summary: "Cancel a pending invite"
+      description: |
+        Deletes an unaccepted invite so its token can no longer be used.
+        Errors: `400 INVALID_ORG_ID`, `403 ORG_ACCESS_DENIED`, `403 INSUFFICIENT_ROLE`,
+        `404 INVITE_NOT_FOUND`, `409 INVITE_ALREADY_ACCEPTED`, `422 VALIDATION_ERROR`.
+      operationId: cancelInvite
+      x-roles: [org_admin]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/InviteId"
+      responses:
+        "200": { $ref: "#/components/responses/SuccessOnly" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/audit-logs:
+    get:
+      tags: [Organizations]
+      summary: "Organization audit trail"
+      description: |
+        Paginated, filterable log of organization actions, newest first.
+        Readable by `org_admin`, `security_lead`, and `auditor`.
+      operationId: listOrgAuditLogs
+      x-roles: [org_admin, security_lead, auditor]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - in: query
+          name: offset
+          schema: { type: integer, minimum: 0, default: 0 }
+        - in: query
+          name: action
+          schema: { type: string }
+        - in: query
+          name: entity_type
+          schema: { type: string }
+      responses:
+        "200":
+          description: "Audit logs"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, logs, total]
+                properties:
+                  success: { type: boolean, example: true }
+                  total: { type: integer }
+                  logs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        organization_id: { type: string, format: uuid, nullable: true }
+                        actor_user_id: { type: string, format: uuid }
+                        actor_name: { type: string, nullable: true }
+                        actor_email: { type: string, nullable: true }
+                        entity_type: { type: string }
+                        entity_id: { type: string }
+                        action: { type: string }
+                        before_json: { nullable: true }
+                        after_json: { nullable: true }
+                        ip_address: { type: string, nullable: true }
+                        created_at: { type: string, format: date-time }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -1242,6 +1455,57 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/ValidationError" }
         "429": { $ref: "#/components/responses/RateLimited" }
+    delete:
+      tags: [Assessments]
+      summary: "Delete a draft assessment"
+      description: |
+        Permanently deletes a draft assessment and frees its period. Non-draft assessments return
+        `409 INVALID_STATUS_TRANSITION`.
+      operationId: deleteAssessment
+      x-roles: [org_admin, security_lead]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssessmentId"
+      responses:
+        "200": { $ref: "#/components/responses/SuccessOnly" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /orgs/{orgId}/assessments/{id}/withdraw:
+    post:
+      tags: [Assessments]
+      summary: "Withdraw a submitted assessment back to draft"
+      description: |
+        Returns a `submitted` assessment to `draft`, clears submission metadata, and resets control
+        auditor review decisions to `pending` so edits cannot inherit prior approvals.
+      operationId: withdrawAssessment
+      x-roles: [org_admin, security_lead]
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/AssessmentId"
+      responses:
+        "200":
+          description: "Withdrawn to draft"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, assessment]
+                properties:
+                  success: { type: boolean, example: true }
+                  assessment: { $ref: "#/components/schemas/Assessment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /orgs/{orgId}/assessments/{id}/scoping:
     patch:
@@ -1860,6 +2124,11 @@ components:
     MemberId:
       in: path
       name: memberId
+      required: true
+      schema: { type: string, format: uuid }
+    InviteId:
+      in: path
+      name: inviteId
       required: true
       schema: { type: string, format: uuid }
     DomainId:

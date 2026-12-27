@@ -10,7 +10,65 @@ export interface DnsObservation {
   answered?: { txt: boolean; dmarc: boolean; caa: boolean };
 }
 
+export interface DnsResolverDeps {
+  lookupFn?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+  resolveTxtFn?: (hostname: string) => Promise<string[][]>;
+  resolveCaaFn?: (hostname: string) => Promise<unknown[]>;
+}
+
 const DEFINITIVE_DNS_ERRORS = new Set(["ENODATA", "ENOTFOUND"]);
+
+const TWO_LEVEL_PUBLIC_SUFFIXES = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "com.au",
+  "net.au",
+  "org.au",
+  "co.nz",
+  "co.jp",
+  "ne.jp",
+  "or.jp",
+  "com.br",
+  "com.sg",
+  "co.id",
+  "or.id",
+  "ac.id",
+  "go.id",
+  "co.in",
+  "co.kr",
+  "com.cn",
+  "com.tw",
+  "com.hk",
+  "co.za",
+  "com.mx",
+]);
+
+export function parentDomainCandidates(hostname: string): string[] {
+  const normalized = hostname.trim().toLowerCase().replace(/\.+$/, "");
+  if (!normalized) {
+    return [];
+  }
+
+  const labels = normalized.split(".").filter(Boolean);
+  if (labels.length === 0) {
+    return [];
+  }
+
+  const lastTwo = labels.length >= 2 ? labels.slice(-2).join(".") : "";
+  const minLabels = TWO_LEVEL_PUBLIC_SUFFIXES.has(lastTwo) ? 3 : 2;
+
+  if (labels.length < minLabels) {
+    return [labels.join(".")];
+  }
+
+  const candidates: string[] = [];
+  for (let i = 0; i <= labels.length - minLabels; i += 1) {
+    candidates.push(labels.slice(i).join("."));
+  }
+  return candidates;
+}
 
 interface DnsAttempt<T> {
   value: T | null;
@@ -121,35 +179,149 @@ function flattenTxtRecords(records: string[][]): string[] {
   return records.map((chunks) => chunks.join(""));
 }
 
+async function lookupSpf(
+  candidates: string[],
+  resolveTxtFn: (hostname: string) => Promise<string[][]>,
+  deadline: number
+): Promise<{ txtRecords: string[]; anyValue: boolean; answered: boolean }> {
+  let exactTxtRecords: string[] | null = null;
+  let anyValue = false;
+  let allAnswered = true;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      allAnswered = false;
+      break;
+    }
+    const res = await attempt(resolveTxtFn(candidates[i]), remaining);
+    if (!res.answered) {
+      allAnswered = false;
+    }
+    if (res.value !== null) {
+      anyValue = true;
+      const flattened = flattenTxtRecords(res.value);
+      if (i === 0) {
+        exactTxtRecords = flattened;
+      }
+      if (flattened.some((r) => r.trim().toLowerCase().startsWith("v=spf1"))) {
+        return { txtRecords: flattened, anyValue: true, answered: allAnswered };
+      }
+    }
+  }
+
+  return {
+    txtRecords: exactTxtRecords ?? [],
+    anyValue,
+    answered: allAnswered,
+  };
+}
+
+async function lookupDmarc(
+  candidates: string[],
+  resolveTxtFn: (hostname: string) => Promise<string[][]>,
+  deadline: number
+): Promise<{ dmarcRecords: string[]; anyValue: boolean; answered: boolean }> {
+  let exactDmarcRecords: string[] | null = null;
+  let anyValue = false;
+  let allAnswered = true;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      allAnswered = false;
+      break;
+    }
+    const res = await attempt(resolveTxtFn(`_dmarc.${candidates[i]}`), remaining);
+    if (!res.answered) {
+      allAnswered = false;
+    }
+    if (res.value !== null) {
+      anyValue = true;
+      const flattened = flattenTxtRecords(res.value);
+      if (i === 0) {
+        exactDmarcRecords = flattened;
+      }
+      if (flattened.some((r) => r.trim().toLowerCase().startsWith("v=dmarc1"))) {
+        return { dmarcRecords: flattened, anyValue: true, answered: allAnswered };
+      }
+    }
+  }
+
+  return {
+    dmarcRecords: exactDmarcRecords ?? [],
+    anyValue,
+    answered: allAnswered,
+  };
+}
+
+async function lookupCaa(
+  candidates: string[],
+  resolveCaaFn: (hostname: string) => Promise<unknown[]>,
+  deadline: number
+): Promise<{ caaRecords: unknown[]; anyValue: boolean; answered: boolean }> {
+  let anyValue = false;
+  let allAnswered = true;
+
+  for (const candidate of candidates) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      allAnswered = false;
+      break;
+    }
+    const res = await attempt(resolveCaaFn(candidate), remaining);
+    if (!res.answered) {
+      allAnswered = false;
+    }
+    if (res.value !== null) {
+      anyValue = true;
+      if (res.value.length > 0) {
+        return { caaRecords: res.value, anyValue: true, answered: allAnswered };
+      }
+    }
+  }
+
+  return {
+    caaRecords: [],
+    anyValue,
+    answered: allAnswered,
+  };
+}
+
 export async function probeDnsHygiene(
   hostname: string,
-  timeoutMs = 4000
+  timeoutMs = 4000,
+  deps?: DnsResolverDeps
 ): Promise<DnsObservation> {
-  const [lookupRes, txtAttempt, dmarcAttempt, caaAttempt] = await Promise.all([
-    withTimeout(dnsLookup(hostname, { all: true }), timeoutMs).catch(() => null),
-    attempt(resolveTxt(hostname), timeoutMs),
-    attempt(resolveTxt(`_dmarc.${hostname}`), timeoutMs),
-    attempt(resolveCaa(hostname), timeoutMs),
+  const lookupFn = deps?.lookupFn ?? ((h: string) => dnsLookup(h, { all: true }));
+  const resolveTxtFn = deps?.resolveTxtFn ?? resolveTxt;
+  const resolveCaaFn = deps?.resolveCaaFn ?? resolveCaa;
+
+  const candidates = parentDomainCandidates(hostname);
+  const deadline = Date.now() + timeoutMs;
+
+  const [lookupRes, spfRes, dmarcRes, caaRes] = await Promise.all([
+    withTimeout(lookupFn(hostname), timeoutMs).catch(() => null),
+    lookupSpf(candidates, resolveTxtFn, deadline),
+    lookupDmarc(candidates, resolveTxtFn, deadline),
+    lookupCaa(candidates, resolveCaaFn, deadline),
   ]);
-  const txtRes = txtAttempt.value;
-  const dmarcRes = dmarcAttempt.value;
-  const caaRes = caaAttempt.value;
 
   const resolved =
     (Array.isArray(lookupRes) && lookupRes.length > 0) ||
-    txtRes !== null ||
-    dmarcRes !== null ||
-    caaRes !== null;
+    spfRes.anyValue ||
+    dmarcRes.anyValue ||
+    caaRes.anyValue;
 
   return {
     resolved,
-    txtRecords: txtRes ? flattenTxtRecords(txtRes) : [],
-    dmarcRecords: dmarcRes ? flattenTxtRecords(dmarcRes) : [],
-    caaRecords: caaRes ?? [],
+    txtRecords: spfRes.txtRecords,
+    dmarcRecords: dmarcRes.dmarcRecords,
+    caaRecords: caaRes.caaRecords,
     answered: {
-      txt: txtAttempt.answered,
-      dmarc: dmarcAttempt.answered,
-      caa: caaAttempt.answered,
+      txt: spfRes.answered,
+      dmarc: dmarcRes.answered,
+      caa: caaRes.answered,
     },
   };
 }

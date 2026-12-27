@@ -40,15 +40,19 @@ export interface ScanExecutionResult {
 }
 
 export interface ScannerDeps {
-  resolveTarget: (rawUrl: string) => Promise<ResolvedTarget>;
+  resolveTarget: (
+    rawUrl: string,
+    options?: { allowedPorts?: ReadonlySet<number> }
+  ) => Promise<ResolvedTarget>;
   fetchTarget: (
     rawUrl: string,
-    opts?: { timeoutMs?: number }
+    opts?: { timeoutMs?: number; allowedPorts?: ReadonlySet<number> }
   ) => Promise<PinnedFetchResult>;
   probeTls: (target: ResolvedTarget, timeoutMs?: number) => Promise<TlsObservation>;
   probeHttpRedirect: (
     target: ResolvedTarget,
-    timeoutMs?: number
+    timeoutMs?: number,
+    allowedPorts?: ReadonlySet<number>
   ) => Promise<RedirectObservation>;
   probeDnsHygiene: (hostname: string, timeoutMs?: number) => Promise<DnsObservation>;
   probeExposedPorts: (pinnedIp: string, timeoutMs?: number) => Promise<number[]>;
@@ -60,7 +64,7 @@ const PROBE_TIMEOUT_MS = 4_000;
 const PORT_TIMEOUT_MS = 2_000;
 
 const defaultDeps: ScannerDeps = {
-  resolveTarget: (rawUrl) => resolveAndValidateUrl(rawUrl),
+  resolveTarget: (rawUrl, options) => resolveAndValidateUrl(rawUrl, undefined, options),
   fetchTarget: (rawUrl, opts) => pinnedFetch(rawUrl, opts),
   probeTls,
   probeHttpRedirect,
@@ -113,20 +117,31 @@ function isIpLiteralHostname(hostname: string): boolean {
 export async function runPassiveScan(input: {
   targetUrl: string;
   profile: ScanProfile;
+  allowedPorts?: ReadonlySet<number>;
   deps?: Partial<ScannerDeps>;
 }): Promise<ScanExecutionResult> {
   const deps: ScannerDeps = { ...defaultDeps, ...input.deps };
 
-  // Validate and pin target immediately; throws 400 SSRF_BLOCKED for invalid/private targets.
-  const target = await deps.resolveTarget(input.targetUrl);
+  // Validate and pin target immediately; throws 400 SSRF_BLOCKED (or 403 PORT_REQUIRES_VERIFIED_DOMAIN).
+  const target = input.allowedPorts
+    ? await deps.resolveTarget(input.targetUrl, { allowedPorts: input.allowedPorts })
+    : await deps.resolveTarget(input.targetUrl);
   const skipDns = isIpLiteralHostname(target.hostname);
 
   const probeWork = async () => {
     const httpPromise = deps
-      .fetchTarget(target.url.href, { timeoutMs: HTTP_TIMEOUT_MS })
+      .fetchTarget(
+        target.url.href,
+        input.allowedPorts
+          ? { timeoutMs: HTTP_TIMEOUT_MS, allowedPorts: input.allowedPorts }
+          : { timeoutMs: HTTP_TIMEOUT_MS }
+      )
       .then((res) => ({ ok: true as const, res }))
       .catch((err: unknown) => {
-        if (err instanceof AppError && err.code === "SSRF_BLOCKED") {
+        if (
+          err instanceof AppError &&
+          (err.code === "SSRF_BLOCKED" || err.code === "PORT_REQUIRES_VERIFIED_DOMAIN")
+        ) {
           throw err;
         }
         return {
@@ -136,7 +151,11 @@ export async function runPassiveScan(input: {
       });
 
     const tlsPromise = deps.probeTls(target, PROBE_TIMEOUT_MS);
-    const redirectPromise = deps.probeHttpRedirect(target, PROBE_TIMEOUT_MS);
+    const redirectPromise = deps.probeHttpRedirect(
+      target,
+      PROBE_TIMEOUT_MS,
+      input.allowedPorts
+    );
     const dnsPromise = skipDns
       ? Promise.resolve(null)
       : deps.probeDnsHygiene(target.hostname, PROBE_TIMEOUT_MS);

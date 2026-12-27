@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { getClientIp } from "../../middleware/clientIp";
 import { scanRateLimiter } from "../../middleware/rateLimit";
 import { requireAuth } from "../../middleware/requireAuth";
 import { requireOrgRole } from "../../middleware/requireOrgRole";
@@ -57,7 +58,7 @@ assetRouter.post(
         req.orgMembership!.organizationId,
         req.user!.id,
         req.body as CreateAssetInput,
-        req.ip ?? null
+        getClientIp(req)
       );
       res.status(201).json({
         success: true,
@@ -81,7 +82,7 @@ assetRouter.patch(
         getParam(req.params.assetId),
         req.user!.id,
         req.body as UpdateAssetInput,
-        req.ip ?? null
+        getClientIp(req)
       );
       res.status(200).json({
         success: true,
@@ -104,7 +105,7 @@ assetRouter.post(
         req.orgMembership!.organizationId,
         getParam(req.params.assetId),
         req.user!.id,
-        req.ip ?? null
+        getClientIp(req)
       );
       res.status(200).json({
         success: true,
@@ -149,7 +150,7 @@ assetRouter.post(
         req.orgMembership!.organizationId,
         getParam(req.params.assetId),
         req.user!.id,
-        req.ip ?? null
+        getClientIp(req)
       );
       res.status(201).json({
         success: true,

@@ -118,3 +118,20 @@ export const loginRateLimiter = buildEmailRateLimiter("login");
 export const registerRateLimiter = buildEmailRateLimiter("register");
 export const refreshRateLimiter = buildRefreshRateLimiter();
 export const scanRateLimiter = buildScanRateLimiter();
+export const forgotPasswordRateLimiter = buildEmailRateLimiter("forgot-password");
+export const resendConfirmationRateLimiter = buildEmailRateLimiter("resend-confirm");
+export const resetPasswordRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: AUTH_LIMIT_PER_EMAIL,
+  keyGenerator: (req) => `reset-password:${addressKey(req)}`,
+  message: "Too many password reset attempts, please try again later.",
+});
+export const changePasswordRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: AUTH_LIMIT_PER_EMAIL,
+  keyGenerator: (req) =>
+    req.user?.id
+      ? `change-password:user:${req.user.id}`
+      : `change-password:${addressKey(req)}`,
+  message: "Too many password change attempts, please try again later.",
+});

@@ -16,6 +16,7 @@ import {
   type ScanExecutionResult,
   type ScanProfile,
 } from "../scanner/scanner.service";
+import { STANDARD_WEB_PORTS } from "../scanner/ssrfGuard";
 import type { CreateAssetInput, UpdateAssetInput } from "./asset.schemas";
 
 export type CiaLevel = "low" | "medium" | "high";
@@ -619,7 +620,11 @@ export async function scanAsset(
     ? "passive_plus_ports"
     : "passive_only";
 
-  const result = await runPassiveScan({ targetUrl: asset.url, profile });
+  const result = await runPassiveScan({
+    targetUrl: asset.url,
+    profile,
+    ...(domainVerified ? {} : { allowedPorts: STANDARD_WEB_PORTS }),
+  });
 
   // Fetch prior latest scan and its findings to compute diff.
   const { data: priorScanRow, error: priorScanError } = await supabaseAdmin

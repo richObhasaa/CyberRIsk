@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { getClientIp } from "../../middleware/clientIp";
 import { scanRateLimiter } from "../../middleware/rateLimit";
 import { requireAuth } from "../../middleware/requireAuth";
 import { requireOrgRole } from "../../middleware/requireOrgRole";
@@ -53,7 +54,7 @@ poamRouter.post(
       const result = await generatePoamOnFinalize(
         (req.body as GeneratePoamInput).assessment_id,
         req.orgMembership!.organizationId,
-        { userId: req.user!.id, ipAddress: req.ip ?? null }
+        { userId: req.user!.id, ipAddress: getClientIp(req) }
       );
       res.status(200).json({ success: true, ...result });
     } catch (err) {
@@ -75,7 +76,7 @@ poamRouter.patch(
         actorUserId: req.user!.id,
         role: req.orgMembership!.role,
         input: req.body as UpdatePoamInput,
-        ipAddress: req.ip ?? null,
+        ipAddress: getClientIp(req),
       });
       res.status(200).json({ success: true, item });
     } catch (err) {
@@ -97,7 +98,7 @@ poamRouter.post(
         poamId: getParam(req.params.poamId),
         actorUserId: req.user!.id,
         role: req.orgMembership!.role,
-        ipAddress: req.ip ?? null,
+        ipAddress: getClientIp(req),
       });
       res.status(200).json({ success: true, ...result });
     } catch (err) {

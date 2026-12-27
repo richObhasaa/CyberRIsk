@@ -338,6 +338,7 @@ vi.mock("../../src/db/supabase", () => ({
 }));
 
 import { createApp } from "../../src/index";
+import { STANDARD_WEB_PORTS } from "../../src/modules/scanner/ssrfGuard";
 import {
   calculateAssetImpact,
   isHostnameVerified,
@@ -535,6 +536,7 @@ describe("M2 Task 3 — Domain Ownership, Org Asset Registry & Scan Persistence 
       expect(runPassiveScanMock).toHaveBeenLastCalledWith({
         targetUrl: "https://app.example.com",
         profile: "passive_only",
+        allowedPorts: STANDARD_WEB_PORTS,
       });
       expect(scan1Res.body.diff.diffFromScanId).toBeNull();
       expect(scan1Res.body.diff.newFindings).toHaveLength(2);
@@ -675,6 +677,7 @@ describe("M2 Task 3 — Domain Ownership, Org Asset Registry & Scan Persistence 
       expect(runPassiveScanMock).toHaveBeenLastCalledWith({
         targetUrl: "https://unowned-victim.example",
         profile: "passive_only",
+        allowedPorts: STANDARD_WEB_PORTS,
       });
 
       // List assets also reports domain_verified: false from asset.url

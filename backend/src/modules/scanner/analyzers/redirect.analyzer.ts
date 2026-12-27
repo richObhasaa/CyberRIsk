@@ -57,14 +57,18 @@ export function evaluateRedirect(obs: RedirectObservation): NormalizedFinding[] 
 
 export async function probeHttpRedirect(
   target: ResolvedTarget,
-  timeoutMs = 4000
+  timeoutMs = 4000,
+  allowedPorts?: ReadonlySet<number>
 ): Promise<RedirectObservation> {
   const portSuffix =
     target.url.port && target.url.protocol === "http:" ? `:${target.url.port}` : "";
   const httpProbedUrl = `http://${target.hostname}${portSuffix}/`;
 
   try {
-    const result = await pinnedFetch(httpProbedUrl, { timeoutMs });
+    const result = await pinnedFetch(
+      httpProbedUrl,
+      allowedPorts ? { timeoutMs, allowedPorts } : { timeoutMs }
+    );
     return {
       httpProbedUrl,
       finalUrl: result.finalUrl,
@@ -72,7 +76,10 @@ export async function probeHttpRedirect(
       statusCode: result.statusCode,
     };
   } catch (err) {
-    if (err instanceof AppError && err.code === "SSRF_BLOCKED") {
+    if (
+      err instanceof AppError &&
+      (err.code === "SSRF_BLOCKED" || err.code === "PORT_REQUIRES_VERIFIED_DOMAIN")
+    ) {
       throw err;
     }
     return {

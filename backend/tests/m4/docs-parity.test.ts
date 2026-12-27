@@ -15,6 +15,9 @@ const PUBLIC_OPERATIONS = [
   "POST /auth/register",
   "POST /auth/login",
   "POST /auth/logout",
+  "POST /auth/forgot-password",
+  "POST /auth/reset-password",
+  "POST /auth/resend-confirmation",
 ];
 const REFRESH_OPERATION = "POST /auth/refresh";
 const ROLE_VALUES = new Set([

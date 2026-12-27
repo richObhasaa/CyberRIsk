@@ -1865,6 +1865,15 @@ export async function getAssessmentDetail(orgId: string, assessmentId: string) {
     .filter((item): item is NonNullable<typeof item> => item !== null)
     .sort((a, b) => a.code.localeCompare(b.code));
 
+  const openFindingCountByAssetId = new Map<string, number>();
+  for (const finding of openFindings) {
+    const assetId = finding.asset_id ?? "";
+    openFindingCountByAssetId.set(
+      assetId,
+      (openFindingCountByAssetId.get(assetId) ?? 0) + 1
+    );
+  }
+
   const assetSnapshots = snapshots.map((snap) => {
     const meta = snap.snapshot_json ?? {};
     const latestScan = snap.latest_scan_id
@@ -1887,7 +1896,72 @@ export async function getAssessmentDetail(orgId: string, assessmentId: string) {
       latest_scan_score: latestScan ? toNumber(latestScan.score) : null,
       latest_scan_at: latestScan?.scanned_at ?? null,
       snapshotted_at: snap.snapshotted_at,
+      open_findings_count: openFindingCountByAssetId.get(snap.source_asset_id) ?? 0,
       snapshot_json: meta,
+    };
+  });
+
+  const snapshottedAssetIds = new Set(snapshots.map((s) => s.source_asset_id));
+  const activeProdAssets = await selectAllPages<OrgAssetRow>((from, to) =>
+    supabaseAdmin
+      .from("organization_assets")
+      .select(ASSET_COLUMNS)
+      .eq("organization_id", orgId)
+      .eq("status", "active")
+      .eq("environment", "prod")
+      .order("id")
+      .range(from, to)
+  );
+  const excludedProd = activeProdAssets.filter((a) => !snapshottedAssetIds.has(a.id));
+  const excludedCountsByAssetId = new Map<
+    string,
+    { open: number; highOrCritical: number }
+  >();
+  if (excludedProd.length > 0) {
+    const excludedIds = excludedProd.map((a) => a.id);
+    const excludedOpenFindings = await selectAllPages<{
+      asset_id: string | null;
+      severity: FindingSeverity;
+    }>((from, to) =>
+      supabaseAdmin
+        .from("asset_scan_findings")
+        .select("asset_id, severity")
+        .eq("organization_id", orgId)
+        .eq("status", "open")
+        .in("asset_id", excludedIds)
+        .order("id")
+        .range(from, to)
+    );
+    for (const f of excludedOpenFindings) {
+      const assetId = f.asset_id ?? "";
+      const current = excludedCountsByAssetId.get(assetId) ?? {
+        open: 0,
+        highOrCritical: 0,
+      };
+      current.open += 1;
+      if (f.severity === "high" || f.severity === "critical") {
+        current.highOrCritical += 1;
+      }
+      excludedCountsByAssetId.set(assetId, current);
+    }
+  }
+  const excludedProdAssets = excludedProd.map((asset) => {
+    const counts = excludedCountsByAssetId.get(asset.id) ?? {
+      open: 0,
+      highOrCritical: 0,
+    };
+    return {
+      id: asset.id,
+      name: asset.name,
+      asset_type: asset.asset_type,
+      url: asset.url,
+      environment: asset.environment,
+      confidentiality: asset.confidentiality,
+      integrity: asset.integrity,
+      availability: asset.availability,
+      cia_impact_score: toNumber(asset.cia_impact_score) ?? 3.0,
+      open_findings_count: counts.open,
+      high_or_critical_findings_count: counts.highOrCritical,
     };
   });
 
@@ -1896,6 +1970,7 @@ export async function getAssessmentDetail(orgId: string, assessmentId: string) {
     domains,
     controls,
     assetSnapshots,
+    excludedProdAssets,
     needsFreshEvidence: await loadNeedsFreshEvidence(
       orgId,
       assessment,
@@ -2060,6 +2135,7 @@ export async function updateControlAssessment(params: {
   role: OrgRole;
   audienceTag: AudienceTag | null;
   input: UpdateControlAssessmentInput;
+  ipAddress?: string | null;
 }): Promise<ControlAssessmentRow> {
   const assessment = await fetchAssessmentInOrg(params.orgId, params.assessmentId);
   assertAssessmentEditableForControlWrite(assessment);
@@ -2185,7 +2261,38 @@ export async function updateControlAssessment(params: {
     throw error ?? new Error("Failed to update control assessment");
   }
 
-  return normalizeControlAssessment(updated as ControlAssessmentRow);
+  const normalized = normalizeControlAssessment(updated as ControlAssessmentRow);
+
+  await writeAuditLog({
+    organizationId: params.orgId,
+    actorUserId: params.actorUserId,
+    entityType: "control_assessment",
+    entityId: controlAssessment.id,
+    action: "CONTROL_ASSESSMENT_UPDATED",
+    before: {
+      is_applicable: controlAssessment.is_applicable,
+      na_justification: controlAssessment.na_justification,
+      target_maturity: controlAssessment.target_maturity,
+      claimed_maturity: controlAssessment.claimed_maturity,
+      contributor_note: controlAssessment.contributor_note,
+      assigned_to: controlAssessment.assigned_to,
+      carried_over_unconfirmed: controlAssessment.carried_over_unconfirmed,
+    },
+    after: {
+      assessment_id: assessment.id,
+      control_id: control.id,
+      is_applicable: normalized.is_applicable,
+      na_justification: normalized.na_justification,
+      target_maturity: normalized.target_maturity,
+      claimed_maturity: normalized.claimed_maturity,
+      contributor_note: normalized.contributor_note,
+      assigned_to: normalized.assigned_to,
+      carried_over_unconfirmed: normalized.carried_over_unconfirmed,
+    },
+    ipAddress: params.ipAddress ?? null,
+  });
+
+  return normalized;
 }
 
 async function reevaluateSingleControlAssessment(params: {
@@ -2238,6 +2345,7 @@ export async function linkEvidenceToControl(params: {
   actorUserId: string;
   role: OrgRole;
   audienceTag: AudienceTag | null;
+  ipAddress?: string | null;
 }): Promise<ControlAssessmentRow> {
   const assessment = await fetchAssessmentInOrg(params.orgId, params.assessmentId);
   assertAssessmentEditableForControlWrite(assessment);
@@ -2295,13 +2403,29 @@ export async function linkEvidenceToControl(params: {
 
   await recordEditor(assessment.id, params.actorUserId, "control_edit");
 
-  return reevaluateSingleControlAssessment({
+  const result = await reevaluateSingleControlAssessment({
     orgId: params.orgId,
     assessment,
     controlAssessment,
     control,
     actorUserId: params.actorUserId,
   });
+
+  await writeAuditLog({
+    organizationId: params.orgId,
+    actorUserId: params.actorUserId,
+    entityType: "control_assessment",
+    entityId: controlAssessment.id,
+    action: "CONTROL_EVIDENCE_LINKED",
+    after: {
+      assessment_id: assessment.id,
+      control_id: control.id,
+      evidence_id: params.evidenceId,
+    },
+    ipAddress: params.ipAddress ?? null,
+  });
+
+  return result;
 }
 
 export async function unlinkEvidenceFromControl(params: {
@@ -2312,6 +2436,7 @@ export async function unlinkEvidenceFromControl(params: {
   actorUserId: string;
   role: OrgRole;
   audienceTag: AudienceTag | null;
+  ipAddress?: string | null;
 }): Promise<ControlAssessmentRow> {
   const assessment = await fetchAssessmentInOrg(params.orgId, params.assessmentId);
   assertAssessmentEditableForControlWrite(assessment);
@@ -2363,13 +2488,29 @@ export async function unlinkEvidenceFromControl(params: {
 
   await recordEditor(assessment.id, params.actorUserId, "control_edit");
 
-  return reevaluateSingleControlAssessment({
+  const result = await reevaluateSingleControlAssessment({
     orgId: params.orgId,
     assessment,
     controlAssessment,
     control,
     actorUserId: params.actorUserId,
   });
+
+  await writeAuditLog({
+    organizationId: params.orgId,
+    actorUserId: params.actorUserId,
+    entityType: "control_assessment",
+    entityId: controlAssessment.id,
+    action: "CONTROL_EVIDENCE_UNLINKED",
+    before: {
+      assessment_id: assessment.id,
+      control_id: control.id,
+      evidence_id: params.evidenceId,
+    },
+    ipAddress: params.ipAddress ?? null,
+  });
+
+  return result;
 }
 
 export async function submitAssessment(
@@ -2910,6 +3051,19 @@ export async function finalizeAssessment(
     );
   }
 
+  // Precondition 4: Every control must have an explicit auditor decision before finalization
+  const unreviewedControls = controlAssessments.filter(
+    (ca) => ca.auditor_review_status === "pending"
+  );
+  if (unreviewedControls.length > 0) {
+    throw new AppError(
+      409,
+      "UNREVIEWED_CONTROLS_PENDING",
+      "Every control must be reviewed by an auditor before finalization",
+      { control_ids: unreviewedControls.map((ca) => ca.control_id) }
+    );
+  }
+
   // Freeze evidence_snapshot_json & persist final evaluated fields
   const now = new Date().toISOString();
   const finalizedControls: ControlAssessmentRow[] = [];
@@ -3055,6 +3209,138 @@ export async function finalizeAssessment(
   }
 
   return { assessment: result, domains };
+}
+
+export async function deleteAssessment(
+  orgId: string,
+  assessmentId: string,
+  actorUserId: string,
+  ipAddress: string | null
+): Promise<void> {
+  const assessment = await fetchAssessmentInOrg(orgId, assessmentId);
+  if (assessment.status !== "draft") {
+    throw new AppError(
+      409,
+      "INVALID_STATUS_TRANSITION",
+      "Only draft assessments can be deleted"
+    );
+  }
+
+  const { data: deleted, error: deleteError } = await supabaseAdmin
+    .from("assessments")
+    .delete()
+    .eq("id", assessment.id)
+    .eq("organization_id", orgId)
+    .eq("status", "draft")
+    .select("id")
+    .maybeSingle();
+
+  if (deleteError) throw deleteError;
+  if (!deleted) throw statusChangedError();
+
+  await writeAuditLog({
+    organizationId: orgId,
+    actorUserId,
+    entityType: "assessment",
+    entityId: assessment.id,
+    action: "ASSESSMENT_DELETED",
+    before: {
+      title: assessment.title,
+      period_start: assessment.period_start,
+      period_end: assessment.period_end,
+      status: assessment.status,
+    },
+    ipAddress,
+  });
+}
+
+export async function withdrawAssessment(
+  orgId: string,
+  assessmentId: string,
+  actorUserId: string,
+  ipAddress: string | null
+): Promise<AssessmentRow> {
+  const assessment = await fetchAssessmentInOrg(orgId, assessmentId);
+  if (assessment.status === "finalized") {
+    throw new AppError(
+      409,
+      "ASSESSMENT_LOCKED",
+      "Finalized assessments are immutable"
+    );
+  }
+  if (assessment.status !== "submitted") {
+    throw new AppError(
+      409,
+      "INVALID_STATUS_TRANSITION",
+      "Only submitted assessments can be withdrawn"
+    );
+  }
+
+  const now = new Date().toISOString();
+  const { data: updated, error: updateError } = await supabaseAdmin
+    .from("assessments")
+    .update({
+      status: "draft",
+      submitted_by: null,
+      submitted_at: null,
+      updated_at: now,
+    })
+    .eq("id", assessment.id)
+    .eq("organization_id", orgId)
+    .eq("status", "submitted")
+    .select(ASSESSMENT_COLUMNS)
+    .maybeSingle();
+
+  if (updateError) throw updateError;
+  if (!updated) throw statusChangedError();
+
+  const normalized = normalizeAssessment(updated as AssessmentRow);
+
+  const { error: resetError } = await supabaseAdmin
+    .from("control_assessments")
+    .update({
+      auditor_review_status: "pending",
+      auditor_comment: null,
+      auditor_override_maturity: null,
+      auditor_override_reason: null,
+      updated_at: now,
+    })
+    .eq("assessment_id", assessment.id)
+    .eq("organization_id", orgId);
+
+  if (resetError) throw resetError;
+
+  const { error: clearRollupsError } = await supabaseAdmin
+    .from("assessment_domain_results")
+    .delete()
+    .eq("assessment_id", assessment.id);
+
+  if (clearRollupsError) throw clearRollupsError;
+
+  await reevaluateControlsForAssessment({
+    orgId,
+    assessment: normalized,
+    isDraftOverride: true,
+  });
+
+  await recordEditor(assessment.id, actorUserId, "control_edit");
+
+  await writeAuditLog({
+    organizationId: orgId,
+    actorUserId,
+    entityType: "assessment",
+    entityId: assessment.id,
+    action: "ASSESSMENT_WITHDRAWN",
+    before: {
+      status: "submitted",
+      submitted_by: assessment.submitted_by,
+      submitted_at: assessment.submitted_at,
+    },
+    after: { status: "draft" },
+    ipAddress,
+  });
+
+  return normalized;
 }
 
 export async function getAuditorQueue(userId: string) {

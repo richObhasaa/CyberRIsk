@@ -474,6 +474,13 @@ describe("M4 final fix wave", () => {
   }
 
   const submit = (base: string) => request(app).post(`${base}/submit`).set(auth("lead-tok"));
+  const approveCtrl = (base: string) =>
+    request(app)
+      .post(`${base}/review`)
+      .set(auth("auditor-tok"))
+      .send({
+        control_reviews: [{ control_id: CTRL_1_ID, auditor_review_status: "approved" }],
+      });
   const finalize = (base: string) =>
     request(app).post(`${base}/finalize`).set(auth("auditor-tok")).send({ auditor_summary: "Done after review." });
 
@@ -490,6 +497,7 @@ describe("M4 final fix wave", () => {
     const draft = await createDraft();
     await claim(draft.base, 2);
     expect((await submit(draft.base)).status).toBe(200);
+    expect((await approveCtrl(draft.base)).status).toBe(200);
     expect((await finalize(draft.base)).status).toBe(200);
     return draft;
   }
@@ -672,6 +680,7 @@ describe("M4 final fix wave", () => {
         linked_at: new Date().toISOString(),
       });
       expect((await submit(draft.base)).status).toBe(200);
+      expect((await approveCtrl(draft.base)).status).toBe(200);
       expect((await finalize(draft.base)).status).toBe(200);
 
       const frozenCount = (await request(app).get(`${draft.base}/report`).set(auth("lead-tok"))).body
@@ -707,6 +716,7 @@ describe("M4 final fix wave", () => {
       const draft = await createDraft(P2);
       await claim(draft.base, 2);
       expect((await submit(draft.base)).status).toBe(200);
+      expect((await approveCtrl(draft.base)).status).toBe(200);
       expect((await finalize(draft.base)).status).toBe(200);
       return draft;
     }
@@ -974,6 +984,7 @@ describe("M4 final fix wave", () => {
       await claim(draft.base, 4);
       expect((await submit(draft.base)).status).toBe(200);
       await scan("exposed");
+      expect((await approveCtrl(draft.base)).status).toBe(200);
       const res = await finalize(draft.base);
       expect(res.status).toBe(200);
     });

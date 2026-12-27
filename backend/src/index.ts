@@ -3,6 +3,7 @@ import cors from "cors";
 import express, { type ErrorRequestHandler } from "express";
 import helmet from "helmet";
 import { ENV } from "./config/env";
+import { parseTrustProxy } from "./middleware/clientIp";
 import { errorHandler } from "./middleware/errorHandler";
 import { apiRateLimiter } from "./middleware/rateLimit";
 import { assessmentRouter, auditorRouter } from "./modules/assessments/assessment.routes";
@@ -37,6 +38,7 @@ const malformedJsonHandler: ErrorRequestHandler = (err, _req, res, next) => {
 export function createApp() {
   const app = express();
 
+  app.set("trust proxy", parseTrustProxy(ENV.TRUST_PROXY));
   app.use(helmet());
   app.use(
     cors({

@@ -625,7 +625,19 @@ describe("M3 Task 3: Unified Assessments API, State Machine & Auditor Queue", ()
       expect(ctrlWithEv.linkedEvidence).toHaveLength(1);
       expect(ctrlWithEv.linkedEvidence[0].is_expired).toBe(false);
 
-      // Now finalize succeeds (unflagged low-maturity CTRL_2 stays pending and is implicitly accepted)
+      // Approve all controls explicitly (every control must be reviewed before finalization)
+      const approveAllRes = await request(app)
+        .post(`/api/v1/orgs/${ORG_ID}/assessments/${assessmentId}/review`)
+        .set(authHeader("auditor-tok"))
+        .send({
+          control_reviews: [
+            { control_id: CTRL_1_ID, auditor_review_status: "approved" },
+            { control_id: CTRL_2_ID, auditor_review_status: "approved" },
+          ],
+        });
+      expect(approveAllRes.status).toBe(200);
+
+      // Now finalize succeeds once evidence is verified and all controls are reviewed
       const finalizeRes = await request(app)
         .post(`/api/v1/orgs/${ORG_ID}/assessments/${assessmentId}/finalize`)
         .set(authHeader("auditor-tok"))
@@ -830,6 +842,10 @@ describe("M3 Task 3: Unified Assessments API, State Machine & Auditor Queue", ()
             auditor_override_maturity: 3.0,
             auditor_override_reason:
               "Compensating WAF TLS termination verified manually.",
+          },
+          {
+            control_id: CTRL_2_ID,
+            auditor_review_status: "approved",
           },
         ],
       });
@@ -1113,6 +1129,15 @@ describe("M3 fix round 2: evidence delete lock and atomic transitions", () => {
       const unregister = registerAssessmentFinalizedHook(finalizedHook);
       try {
         const assessmentId = await submittedAssessment();
+        await request(app)
+          .post(`/api/v1/orgs/${ORG_ID}/assessments/${assessmentId}/review`)
+          .set(authHeader("auditor-tok"))
+          .send({
+            control_reviews: [
+              { control_id: CTRL_1_ID, auditor_review_status: "approved" },
+              { control_id: CTRL_2_ID, auditor_review_status: "approved" },
+            ],
+          });
         flipStatusOnControlWrite(assessmentId, "finalized");
 
         const res = await request(app)

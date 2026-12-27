@@ -409,6 +409,19 @@ export async function acceptInvite(
     throw updateError;
   }
 
+  // Void any other unaccepted invites for the same org and email.
+  // invite.id already has accepted_at set above, so .is("accepted_at", null) excludes it.
+  const { error: voidError } = await supabaseAdmin
+    .from("organization_invites")
+    .delete()
+    .eq("organization_id", invite.organization_id)
+    .eq("email", invite.email.toLowerCase())
+    .is("accepted_at", null);
+
+  if (voidError) {
+    throw voidError;
+  }
+
   await writeAuditLog({
     organizationId: invite.organization_id,
     actorUserId: user.id,
@@ -512,6 +525,75 @@ export async function updateMember(
   return updated;
 }
 
+export async function cancelInvite(
+  orgId: string,
+  inviteId: string,
+  actorUserId: string,
+  ipAddress: string | null
+) {
+  const { data: inviteRow, error: fetchError } = await supabaseAdmin
+    .from("organization_invites")
+    .select("id, email, role, accepted_at")
+    .eq("id", inviteId)
+    .eq("organization_id", orgId)
+    .maybeSingle();
+
+  if (fetchError) {
+    throw fetchError;
+  }
+
+  if (!inviteRow) {
+    throw new AppError(404, "INVITE_NOT_FOUND", "Invite not found");
+  }
+
+  const invite = inviteRow as Pick<
+    InviteRow,
+    "id" | "email" | "role" | "accepted_at"
+  >;
+
+  if (invite.accepted_at) {
+    throw new AppError(
+      409,
+      "INVITE_ALREADY_ACCEPTED",
+      "Accepted invites cannot be cancelled"
+    );
+  }
+
+  const { data: deleted, error: deleteError } = await supabaseAdmin
+    .from("organization_invites")
+    .delete()
+    .eq("id", inviteId)
+    .eq("organization_id", orgId)
+    .is("accepted_at", null)
+    .select("id")
+    .maybeSingle();
+
+  if (deleteError) {
+    throw deleteError;
+  }
+
+  if (!deleted) {
+    throw new AppError(
+      409,
+      "INVITE_ALREADY_ACCEPTED",
+      "Accepted invites cannot be cancelled"
+    );
+  }
+
+  await writeAuditLog({
+    organizationId: orgId,
+    actorUserId,
+    entityType: "organization_invite",
+    entityId: inviteId,
+    action: "INVITE_CANCELLED",
+    before: {
+      email: invite.email,
+      role: invite.role,
+    },
+    ipAddress,
+  });
+}
+
 export async function removeMember(
   orgId: string,
   memberId: string,
@@ -559,6 +641,30 @@ export async function removeMember(
     throw deleteError;
   }
 
+  let voidedEmail: string | null = null;
+  let voidedOpenInvites = 0;
+  try {
+    const { data, error } = await supabaseAdmin.auth.admin.getUserById(
+      target.user_id
+    );
+    const email = !error ? data?.user?.email : undefined;
+    if (typeof email === "string" && email.trim().length > 0) {
+      voidedEmail = email.trim().toLowerCase();
+      const { data: voided, error: voidError } = await supabaseAdmin
+        .from("organization_invites")
+        .delete()
+        .eq("organization_id", orgId)
+        .eq("email", voidedEmail)
+        .is("accepted_at", null)
+        .select("id");
+      if (!voidError && Array.isArray(voided)) {
+        voidedOpenInvites = voided.length;
+      }
+    }
+  } catch {
+    // lookup failure must not block member removal
+  }
+
   await writeAuditLog({
     organizationId: orgId,
     actorUserId,
@@ -570,6 +676,14 @@ export async function removeMember(
       role: target.role,
       audience_tag: target.audience_tag,
     },
+    ...(voidedEmail
+      ? {
+          after: {
+            voided_email: voidedEmail,
+            voided_open_invites: voidedOpenInvites,
+          },
+        }
+      : {}),
     ipAddress,
   });
 }

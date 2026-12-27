@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { getClientIp } from "../../middleware/clientIp";
 import { requireAuth } from "../../middleware/requireAuth";
 import { requireOrgRole } from "../../middleware/requireOrgRole";
 import { validate } from "../../middleware/validate";
@@ -21,6 +22,7 @@ import {
 } from "./assessment.schemas";
 import {
   createAssessment,
+  deleteAssessment,
   finalizeAssessment,
   getAssessmentDetail,
   getAuditorQueue,
@@ -31,6 +33,7 @@ import {
   unlinkEvidenceFromControl,
   updateControlAssessment,
   updateScoping,
+  withdrawAssessment,
 } from "./assessment.service";
 
 function getParam(value: string | string[] | undefined): string {
@@ -67,7 +70,7 @@ assessmentRouter.post(
         req.orgMembership!.organizationId,
         req.user!.id,
         req.body as CreateAssessmentInput,
-        req.ip ?? null
+        getClientIp(req)
       );
       res.status(201).json({
         success: true,
@@ -113,7 +116,7 @@ assessmentRouter.patch(
         getParam(req.params.id),
         req.user!.id,
         req.body as ScopingInput,
-        req.ip ?? null
+        getClientIp(req)
       );
       res.status(200).json({
         success: true,
@@ -140,6 +143,7 @@ assessmentRouter.put(
         role: req.orgMembership!.role,
         audienceTag: req.orgMembership!.audienceTag,
         input: req.body as UpdateControlAssessmentInput,
+        ipAddress: getClientIp(req),
       });
       res.status(200).json({
         success: true,
@@ -166,6 +170,7 @@ assessmentRouter.post(
         actorUserId: req.user!.id,
         role: req.orgMembership!.role,
         audienceTag: req.orgMembership!.audienceTag,
+        ipAddress: getClientIp(req),
       });
       res.status(200).json({
         success: true,
@@ -192,6 +197,7 @@ assessmentRouter.delete(
         actorUserId: req.user!.id,
         role: req.orgMembership!.role,
         audienceTag: req.orgMembership!.audienceTag,
+        ipAddress: getClientIp(req),
       });
       res.status(200).json({
         success: true,
@@ -214,7 +220,7 @@ assessmentRouter.post(
         req.orgMembership!.organizationId,
         getParam(req.params.id),
         req.user!.id,
-        req.ip ?? null
+        getClientIp(req)
       );
       res.status(200).json({
         success: true,
@@ -239,7 +245,7 @@ assessmentRouter.post(
         getParam(req.params.id),
         req.user!.id,
         req.body as ReviewAssessmentInput,
-        req.ip ?? null
+        getClientIp(req)
       );
       res.status(200).json({
         success: true,
@@ -263,11 +269,56 @@ assessmentRouter.post(
         getParam(req.params.id),
         req.user!.id,
         req.body as FinalizeAssessmentInput,
-        req.ip ?? null
+        getClientIp(req)
       );
       res.status(200).json({
         success: true,
         ...result,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+assessmentRouter.delete(
+  "/:id",
+  requireAuth,
+  requireOrgRole(["org_admin", "security_lead"]),
+  validate({ params: assessmentIdParamsSchema }),
+  async (req, res, next) => {
+    try {
+      await deleteAssessment(
+        req.orgMembership!.organizationId,
+        getParam(req.params.id),
+        req.user!.id,
+        getClientIp(req)
+      );
+      res.status(200).json({
+        success: true,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+assessmentRouter.post(
+  "/:id/withdraw",
+  requireAuth,
+  requireOrgRole(["org_admin", "security_lead"]),
+  validate({ params: assessmentIdParamsSchema }),
+  async (req, res, next) => {
+    try {
+      const assessment = await withdrawAssessment(
+        req.orgMembership!.organizationId,
+        getParam(req.params.id),
+        req.user!.id,
+        getClientIp(req)
+      );
+      res.status(200).json({
+        success: true,
+        assessment,
       });
     } catch (err) {
       next(err);

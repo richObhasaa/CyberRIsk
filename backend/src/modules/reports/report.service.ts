@@ -176,6 +176,18 @@ export async function getAssessmentReport(orgId: string, assessmentId: string) {
         conflictCount: controlAssessments.filter(controlHasConflict).length,
       });
 
+  const reviewSummary = {
+    totalControls: controlAssessments.length,
+    reviewedControls: controlAssessments.filter(
+      (ca) => ca.auditor_review_status !== "pending"
+    ).length,
+    approvedControls: controlAssessments.filter(
+      (ca) => ca.auditor_review_status === "approved"
+    ).length,
+    overriddenControls: controlAssessments.filter(controlHasOverride).length,
+    notApplicableControls: controlAssessments.filter((ca) => !ca.is_applicable).length,
+  };
+
   const poamItems = await listPoamItems(orgId, { assessment_id: assessment.id });
   const trackedInEarlierAudits = await listTrackedInEarlierAudits(orgId, assessment.id);
   const poamGenerationMissing = await isPoamGenerationMissing(orgId, assessment.id);
@@ -186,6 +198,7 @@ export async function getAssessmentReport(orgId: string, assessmentId: string) {
     assetSnapshots,
     openFindings,
     conflictsAndOverrides,
+    reviewSummary,
     executiveSummary,
     frozen: { findings: frozenFindings !== null, executiveSummary: summaryFrozen },
     poamItems,

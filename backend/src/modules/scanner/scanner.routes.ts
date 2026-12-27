@@ -1,5 +1,6 @@
 import { Router, type RequestHandler } from "express";
 import { supabaseAdmin } from "../../db/supabase";
+import { getClientIp } from "../../middleware/clientIp";
 import { AppError } from "../../middleware/errorHandler";
 import { scanRateLimiter } from "../../middleware/rateLimit";
 import { requireAuth, type OrgRole } from "../../middleware/requireAuth";
@@ -13,6 +14,9 @@ import {
 } from "../assets/asset.schemas";
 import {
   createAsset,
+  extractHostname,
+  getVerifiedDomains,
+  isHostnameVerified,
   notifyAssetScanned,
   persistScanResult,
   type AssetRow,
@@ -20,6 +24,7 @@ import {
 } from "../assets/asset.service";
 import { writeAuditLog } from "../audit-log/auditLog.service";
 import { runPassiveScan } from "./scanner.service";
+import { STANDARD_WEB_PORTS } from "./ssrfGuard";
 import { isSameScanTarget } from "./targetHost";
 
 const SCAN_COLUMNS =
@@ -110,10 +115,17 @@ scannerRouter.post(
     try {
       const { url, organization_id: organizationId } = req.body as QuickScanInput;
 
+      const hostname = extractHostname(url, null);
+      const verifiedDomains = await getVerifiedDomains(organizationId);
+      const domainVerified = hostname
+        ? isHostnameVerified(hostname, verifiedDomains)
+        : false;
+
       // Quick-scan is strictly passive_only and never probes TCP ports.
       const result = await runPassiveScan({
         targetUrl: url,
         profile: "passive_only",
+        ...(domainVerified ? {} : { allowedPorts: STANDARD_WEB_PORTS }),
       });
 
       const { scan, findings } = await persistScanResult({
@@ -200,6 +212,15 @@ scannerRouter.post(
         );
       }
 
+      if (scan.asset_id !== null) {
+        throw new AppError(
+          409,
+          "SCAN_ALREADY_ATTACHED",
+          "This scan is already attached to an asset and cannot be moved to another asset"
+        );
+      }
+
+      const clientIp = getClientIp(req);
       let asset: AssetRow;
       let createdAsset = false;
 
@@ -249,7 +270,7 @@ scannerRouter.post(
             integrity: body.integrity!,
             availability: body.availability!,
           },
-          req.ip ?? null
+          clientIp
         );
         createdAsset = true;
       }
@@ -259,11 +280,30 @@ scannerRouter.post(
         .update({ asset_id: asset.id })
         .eq("id", scan.id)
         .eq("organization_id", scan.organization_id)
+        .is("asset_id", null)
         .select(SCAN_COLUMNS)
-        .single();
+        .maybeSingle();
 
       if (updateScanError || !updatedScan) {
-        throw updateScanError ?? new Error("Failed to attach asset to scan");
+        if (createdAsset) {
+          try {
+            await supabaseAdmin
+              .from("organization_assets")
+              .delete()
+              .eq("id", asset.id)
+              .eq("organization_id", scan.organization_id);
+          } catch {
+            // Best-effort cleanup of newly created asset on losing race
+          }
+        }
+        if (updateScanError) {
+          throw updateScanError;
+        }
+        throw new AppError(
+          409,
+          "SCAN_ALREADY_ATTACHED",
+          "This scan is already attached to an asset and cannot be moved to another asset"
+        );
       }
 
       const { error: updateFindingsError } = await supabaseAdmin
@@ -284,7 +324,7 @@ scannerRouter.post(
         action: "SCAN_ATTACHED_TO_ASSET",
         before: { asset_id: scan.asset_id },
         after: { asset_id: asset.id, created_asset: createdAsset },
-        ipAddress: req.ip ?? null,
+        ipAddress: clientIp,
       });
 
       await notifyAssetScanned({ organizationId: scan.organization_id, assetId: asset.id });

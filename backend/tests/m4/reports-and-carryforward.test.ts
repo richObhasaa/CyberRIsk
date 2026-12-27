@@ -447,15 +447,16 @@ async function runAudit(): Promise<string> {
     .post(`${base}/assessments/${id}/review`)
     .set(auth("auditor-tok"))
     .send({
-      control_reviews: [
-        {
-          control_id: ctl("GV"),
-          auditor_review_status: "approved",
-          auditor_override_maturity: 4,
-          auditor_override_reason: "Verified through management attestations",
-        },
-        { control_id: ctl("DE"), auditor_review_status: "approved" },
-      ],
+      control_reviews: DOMAINS.map((d) =>
+        d.code === "GV"
+          ? {
+              control_id: d.controlId,
+              auditor_review_status: "approved",
+              auditor_override_maturity: 4,
+              auditor_override_reason: "Verified through management attestations",
+            }
+          : { control_id: d.controlId, auditor_review_status: "approved" }
+      ),
     });
   expect(review.status).toBe(200);
   const fin = await request(app)
@@ -659,6 +660,15 @@ describe("GET /assessments/:id/report", () => {
       await put(id, d.controlId, { claimed_maturity: 2 });
     }
     await request(app).post(`${base}/assessments/${id}/submit`).set(auth("lead-tok"));
+    await request(app)
+      .post(`${base}/assessments/${id}/review`)
+      .set(auth("auditor-tok"))
+      .send({
+        control_reviews: DOMAINS.map((d) => ({
+          control_id: d.controlId,
+          auditor_review_status: "approved",
+        })),
+      });
     const snapshot = ensureTable("assessment_asset_snapshots").find((s) => s.assessment_id === id)!;
     snapshot.snapshot_json = {
       ...(snapshot.snapshot_json as Row),
@@ -1175,6 +1185,19 @@ describe("report trackedInEarlierAudits", () => {
     const id = created.body.assessment.id as string;
     for (const d of DOMAINS) expect((await put(id, d.controlId, { claimed_maturity: 2 })).status).toBe(200);
     expect((await request(app).post(`${base}/assessments/${id}/submit`).set(auth("lead-tok"))).status).toBe(200);
+    expect(
+      (
+        await request(app)
+          .post(`${base}/assessments/${id}/review`)
+          .set(auth("auditor-tok"))
+          .send({
+            control_reviews: DOMAINS.map((d) => ({
+              control_id: d.controlId,
+              auditor_review_status: "approved",
+            })),
+          })
+      ).status
+    ).toBe(200);
     const fin = await request(app)
       .post(`${base}/assessments/${id}/finalize`)
       .set(auth("auditor-tok"))

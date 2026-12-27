@@ -457,6 +457,16 @@ describe("POA&M generation, permissions and re-verification", () => {
       .send({ claimed_maturity: 2 });
     expect(claim.status).toBe(200);
     expect((await request(app).post(`${base}/submit`).set(auth("lead-tok"))).status).toBe(200);
+    expect(
+      (
+        await request(app)
+          .post(`${base}/review`)
+          .set(auth("auditor-tok"))
+          .send({
+            control_reviews: [{ control_id: CTRL_1_ID, auditor_review_status: "approved" }],
+          })
+      ).status
+    ).toBe(200);
     const finalized = await request(app)
       .post(`${base}/finalize`)
       .set(auth("auditor-tok"))
@@ -659,6 +669,12 @@ describe("POA&M generation, permissions and re-verification", () => {
       const base = `/api/v1/orgs/${ORG_ID}/assessments/${id}`;
       await request(app).put(`${base}/controls/${CTRL_1_ID}`).set(auth("lead-tok")).send({ claimed_maturity: 1 });
       await request(app).post(`${base}/submit`).set(auth("lead-tok"));
+      await request(app)
+        .post(`${base}/review`)
+        .set(auth("auditor-tok"))
+        .send({
+          control_reviews: [{ control_id: CTRL_1_ID, auditor_review_status: "approved" }],
+        });
       const fin = await request(app)
         .post(`${base}/finalize`)
         .set(auth("auditor-tok"))

@@ -36,6 +36,16 @@ export interface PinnedFetchOptions {
   timeoutMs?: number;
   dnsLookupFn?: DnsLookupAllFn;
   requestFn?: PinnedRequestFn;
+  allowedPorts?: ReadonlySet<number>;
+}
+
+export const STANDARD_WEB_PORTS: ReadonlySet<number> = new Set([80, 443, 8080, 8443]);
+
+export function getEffectivePort(url: URL): number {
+  if (url.port) {
+    return Number(url.port);
+  }
+  return url.protocol === "https:" ? 443 : 80;
 }
 
 const DEFAULT_MAX_HOPS = 5;
@@ -206,7 +216,8 @@ function ssrfBlocked(message: string): AppError {
 
 export async function resolveAndValidateUrl(
   rawUrl: string,
-  dnsLookupFn: DnsLookupAllFn = defaultDnsLookup
+  dnsLookupFn: DnsLookupAllFn = defaultDnsLookup,
+  options?: { allowedPorts?: ReadonlySet<number> }
 ): Promise<ResolvedTarget> {
   if (typeof rawUrl !== "string" || !rawUrl.trim() || CONTROL_CHAR_RE.test(rawUrl)) {
     throw ssrfBlocked("Target URL is invalid");
@@ -232,12 +243,23 @@ export async function resolveAndValidateUrl(
     throw ssrfBlocked("Target URL hostname is empty");
   }
 
+  const assertPortAllowed = () => {
+    if (options?.allowedPorts && !options.allowedPorts.has(getEffectivePort(parsed))) {
+      throw new AppError(
+        403,
+        "PORT_REQUIRES_VERIFIED_DOMAIN",
+        "Scanning non-standard ports requires a verified domain in your organization. Standard web ports (80, 443, 8080, 8443) are allowed without verification."
+      );
+    }
+  };
+
   // Bracketed IPv6 literal.
   if (hostname.startsWith("[") && hostname.endsWith("]")) {
     const literal = hostname.slice(1, -1);
     if (!net.isIPv6(literal) || isBlockedIp(literal)) {
       throw ssrfBlocked("Target IP address is blocked");
     }
+    assertPortAllowed();
     return { url: parsed, hostname, pinnedIp: literal, family: 6 };
   }
 
@@ -246,8 +268,11 @@ export async function resolveAndValidateUrl(
     if (isBlockedIp(hostname)) {
       throw ssrfBlocked("Target IP address is blocked");
     }
+    assertPortAllowed();
     return { url: parsed, hostname, pinnedIp: hostname, family: 4 };
   }
+
+  assertPortAllowed();
 
   let records: Array<{ address: string; family: number }>;
   try {
@@ -448,7 +473,11 @@ export async function pinnedFetch(
   let redirectsFollowed = 0;
 
   while (true) {
-    const target = await resolveAndValidateUrl(currentUrl, opts.dnsLookupFn);
+    const target = await resolveAndValidateUrl(
+      currentUrl,
+      opts.dnsLookupFn,
+      opts.allowedPorts ? { allowedPorts: opts.allowedPorts } : undefined
+    );
     hops.push(target.url.href);
 
     const response = await performSingleRequest(target, timeoutMs, opts.requestFn);

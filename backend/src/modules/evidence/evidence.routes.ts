@@ -1,5 +1,6 @@
 import { Router, type RequestHandler } from "express";
 import multer from "multer";
+import { getClientIp } from "../../middleware/clientIp";
 import { AppError } from "../../middleware/errorHandler";
 import { requireAuth } from "../../middleware/requireAuth";
 import { requireOrgRole } from "../../middleware/requireOrgRole";
@@ -90,7 +91,7 @@ evidenceRouter.post(
         req.user!.id,
         req.body as UploadEvidenceInput,
         req.file!,
-        req.ip ?? null
+        getClientIp(req)
       );
       res.status(201).json({
         success: true,
@@ -135,7 +136,7 @@ evidenceRouter.patch(
         getParam(req.params.evidenceId),
         req.user!.id,
         req.body as VerifyEvidenceInput,
-        req.ip ?? null
+        getClientIp(req)
       );
       res.status(200).json({
         success: true,
@@ -158,7 +159,7 @@ evidenceRouter.delete(
         req.orgMembership!.organizationId,
         getParam(req.params.evidenceId),
         req.user!.id,
-        req.ip ?? null
+        getClientIp(req)
       );
       res.status(200).json({
         success: true,
