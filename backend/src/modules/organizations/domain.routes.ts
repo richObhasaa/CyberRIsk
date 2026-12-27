@@ -4,6 +4,7 @@ import net from "node:net";
 import { Router } from "express";
 import { z } from "zod";
 import { supabaseAdmin } from "../../db/supabase";
+import { getClientIp } from "../../middleware/clientIp";
 import { AppError } from "../../middleware/errorHandler";
 import { requireAuth } from "../../middleware/requireAuth";
 import { requireOrgRole } from "../../middleware/requireOrgRole";
@@ -64,7 +65,7 @@ const registerDomainSchema = z.object({
       const normalized = normalizeAndValidateDomain(value);
       if (!normalized) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           message:
             "Must be a valid domain name without protocol, path, port, or IP literal",
         });
@@ -155,7 +156,7 @@ export function createDomainRouter(deps?: { resolveTxtFn?: ResolveTxtFn }): Rout
           after: {
             domain: data.domain,
           },
-          ipAddress: req.ip ?? null,
+          ipAddress: getClientIp(req),
         });
 
         res.status(201).json({
@@ -245,7 +246,7 @@ export function createDomainRouter(deps?: { resolveTxtFn?: ResolveTxtFn }): Rout
             verified_at: updated.verified_at,
             verified_by: updated.verified_by,
           },
-          ipAddress: req.ip ?? null,
+          ipAddress: getClientIp(req),
         });
 
         res.status(200).json({

@@ -14,6 +14,12 @@ interface ValidationIssueDetail {
   message: string;
 }
 
+function formatIssuePath(path: readonly PropertyKey[]): (string | number)[] {
+  return path.map((segment) =>
+    typeof segment === "symbol" ? String(segment) : segment
+  );
+}
+
 export function validate(schemas: ValidateSchemas): RequestHandler {
   return (req, res, next) => {
     const issues: ValidationIssueDetail[] = [];
@@ -24,7 +30,7 @@ export function validate(schemas: ValidateSchemas): RequestHandler {
         issues.push(
           ...result.error.issues.map((issue) => ({
             source: "body" as const,
-            path: issue.path,
+            path: formatIssuePath(issue.path),
             code: issue.code,
             message: issue.message,
           }))
@@ -40,7 +46,7 @@ export function validate(schemas: ValidateSchemas): RequestHandler {
         issues.push(
           ...result.error.issues.map((issue) => ({
             source: "query" as const,
-            path: issue.path,
+            path: formatIssuePath(issue.path),
             code: issue.code,
             message: issue.message,
           }))
@@ -56,7 +62,7 @@ export function validate(schemas: ValidateSchemas): RequestHandler {
         issues.push(
           ...result.error.issues.map((issue) => ({
             source: "params" as const,
-            path: issue.path,
+            path: formatIssuePath(issue.path),
             code: issue.code,
             message: issue.message,
           }))

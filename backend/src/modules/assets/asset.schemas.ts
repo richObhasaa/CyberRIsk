@@ -106,7 +106,7 @@ export const attachAssetSchema = z
     for (const field of requiredFields) {
       if (data[field] === undefined) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: [field],
           message: `${field} is required when creating a new asset`,
         });

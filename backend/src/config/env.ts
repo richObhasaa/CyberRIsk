@@ -16,6 +16,7 @@ const envSchema = z.object({
   APP_ORIGIN: z.string().url().default("http://localhost:3000"),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  TRUST_PROXY: z.string().trim().default("loopback"),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -29,6 +30,7 @@ const rawEnv = isTest
       APP_ORIGIN: process.env.APP_ORIGIN,
       PORT: process.env.PORT,
       NODE_ENV: process.env.NODE_ENV,
+      TRUST_PROXY: process.env.TRUST_PROXY,
     }
   : process.env;
 
