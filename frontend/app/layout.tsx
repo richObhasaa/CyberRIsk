@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
+import BackendStartupGate from "./components/BackendStartupGate";
 import NavbarWrapper from "./components/NavbarWrapper";
 import { NavbarProvider } from "@/app/context/NavbarContext";
 import { OrgProvider } from "@/app/context/OrgContext";
@@ -23,12 +24,14 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark">
       <body className={`${inter.variable} font-inter antialiased bg-[#020403] text-white`}>
-        <OrgProvider>
-          <NavbarProvider>
-            <NavbarWrapper />
-            {children}
-          </NavbarProvider>
-        </OrgProvider>
+        <BackendStartupGate>
+          <OrgProvider>
+            <NavbarProvider>
+              <NavbarWrapper />
+              {children}
+            </NavbarProvider>
+          </OrgProvider>
+        </BackendStartupGate>
       </body>
     </html>
   );
