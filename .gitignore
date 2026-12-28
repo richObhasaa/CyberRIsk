@@ -1,6 +1,8 @@
 # ── Root ──────────────────────────────────────────────────────
 .DS_Store
 *.pem
+.superpowers/
+graphify-out/
 
 # ── Dependencies ──────────────────────────────────────────────
 node_modules/
@@ -16,6 +18,8 @@ frontend/.env.local
 frontend/.env*.local
 frontend/next-env.d.ts
 frontend/*.tsbuildinfo
+frontend/playwright-report/
+frontend/test-results/
 
 # ── Backend (Node/Express) ────────────────────────────────────
 backend/dist/

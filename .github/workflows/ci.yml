@@ -1,0 +1,202 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  detect-changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    outputs:
+      run_full: ${{ steps.mode.outputs.run_full }}
+      run_backend: ${{ steps.mode.outputs.run_backend }}
+      run_frontend: ${{ steps.mode.outputs.run_frontend }}
+    steps:
+      - name: Checkout repository for path filtering
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Filter changed paths
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            backend:
+              - 'backend/**'
+            frontend:
+              - 'frontend/**'
+            ci:
+              - '.github/workflows/ci.yml'
+
+      - name: Determine CI tier
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          FILTER_BACKEND: ${{ steps.filter.outputs.backend }}
+          FILTER_FRONTEND: ${{ steps.filter.outputs.frontend }}
+          FILTER_CI: ${{ steps.filter.outputs.ci }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$EVENT_NAME" = "pull_request" ] || [ "$REF" = "refs/heads/main" ]; then
+            {
+              echo "run_full=true"
+              echo "run_backend=true"
+              echo "run_frontend=true"
+            } >> "$GITHUB_OUTPUT"
+          else
+            run_backend=false
+            run_frontend=false
+            if [ "$FILTER_BACKEND" = "true" ] || [ "$FILTER_CI" = "true" ]; then
+              run_backend=true
+            fi
+            if [ "$FILTER_FRONTEND" = "true" ] || [ "$FILTER_CI" = "true" ]; then
+              run_frontend=true
+            fi
+            {
+              echo "run_full=false"
+              echo "run_backend=$run_backend"
+              echo "run_frontend=$run_frontend"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+  backend:
+    name: Backend
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_backend == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npm run lint
+
+      - name: Run unit and route tests
+        run: npm test
+
+      - name: Build
+        if: needs.detect-changes.outputs.run_full == 'true'
+        run: npm run build
+
+  frontend:
+    name: Frontend
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_frontend == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
+
+  security-audit:
+    name: Security Audit
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_full == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Audit backend runtime dependencies
+        working-directory: backend
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Audit frontend runtime dependencies
+        if: '!cancelled()'
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=high
+
+  e2e-playwright:
+    name: E2E (Playwright Chromium)
+    needs: [detect-changes, backend, frontend]
+    if: needs.detect-changes.outputs.run_full == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Build frontend for E2E
+        working-directory: frontend
+        run: npm run build:e2e
+
+      - name: Run Playwright E2E tests
+        working-directory: frontend
+        run: npm run test:e2e
+
+      - name: Upload Playwright artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          retention-days: 7
