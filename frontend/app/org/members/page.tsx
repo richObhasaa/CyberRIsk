@@ -73,7 +73,7 @@ function MembersContent() {
 
   const [members, setMembers] = useState<OrgMember[]>([]);
   const [invites, setInvites] = useState<OrgInvite[]>([]);
-  const [loadingList, setLoadingList] = useState(false);
+  const [loadingList, setLoadingList] = useState(() => Boolean(activeOrg?.id));
   const [error, setError] = useState<{ code?: string; message: string } | null>(
     null
   );
@@ -87,12 +87,14 @@ function MembersContent() {
   const [latestInviteUrl, setLatestInviteUrl] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
+  const activeOrgId = activeOrg?.id;
+
   const loadMembers = useCallback(async () => {
-    if (!activeOrg?.id) return;
+    if (!activeOrgId) return;
     setLoadingList(true);
     setError(null);
     try {
-      const res = await orgApi.listMembers(activeOrg.id);
+      const res = await orgApi.listMembers(activeOrgId);
       setMembers(res.members ?? []);
       setInvites(res.pendingInvites ?? []);
     } catch (err) {
@@ -106,13 +108,46 @@ function MembersContent() {
     } finally {
       setLoadingList(false);
     }
-  }, [activeOrg?.id]);
+  }, [activeOrgId]);
 
-  useEffect(() => {
+  const [prevOrgId, setPrevOrgId] = useState(activeOrgId);
+  if (prevOrgId !== activeOrgId) {
+    setPrevOrgId(activeOrgId);
     setLatestInviteUrl(null);
     setCopiedUrl(false);
-    void loadMembers();
-  }, [loadMembers]);
+    if (activeOrgId) {
+      setLoadingList(true);
+      setError(null);
+    }
+  }
+
+  useEffect(() => {
+    if (!activeOrgId) return;
+    let cancelled = false;
+    orgApi
+      .listMembers(activeOrgId)
+      .then((res) => {
+        if (cancelled) return;
+        setMembers(res.members ?? []);
+        setInvites(res.pendingInvites ?? []);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError) {
+          setError({ code: err.code, message: err.message });
+        } else if (err instanceof Error) {
+          setError({ message: err.message });
+        } else {
+          setError({ message: "Failed to load members." });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingList(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOrgId]);
 
   async function handleCreateInvite(e: React.FormEvent) {
     e.preventDefault();
@@ -238,10 +273,10 @@ function MembersContent() {
 
   if (!activeOrg) {
     return (
-      <div className="min-h-screen w-full bg-[#020403] text-white pt-32 px-4">
+      <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 px-4">
         <div className="max-w-lg mx-auto rounded-2xl border border-white/10 bg-[#0a0d14]/80 p-8 text-center">
           <Users className="w-8 h-8 text-[#B19EEF] mx-auto mb-3" />
-          <h1 className="text-xl font-bold mb-2">No Active Organization</h1>
+          <h1 className="font-display text-xl font-bold mb-2">No Active Organization</h1>
           <p className="text-sm text-gray-400 mb-6">
             Create or select an organization from your dashboard to view members.
           </p>
@@ -257,7 +292,7 @@ function MembersContent() {
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#020403] text-white pt-28 pb-20 px-4 sm:px-8 relative overflow-hidden">
+    <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 pb-20 px-4 sm:px-8 relative overflow-hidden">
       <div className="max-w-5xl mx-auto space-y-8 relative z-10">
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
@@ -268,7 +303,7 @@ function MembersContent() {
             >
               <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
             </Link>
-            <h1 className="text-3xl font-bold text-white">
+            <h1 className="font-display text-3xl font-bold text-white">
               Members &amp; Invites
             </h1>
             <p className="text-sm text-gray-400 mt-1">
@@ -633,7 +668,6 @@ function MembersContent() {
         )}
       </div>
 
-      <div className="hidden md:block pointer-events-none absolute inset-x-0 bottom-0 h-80 bg-gradient-to-t from-[#B19EEF]/15 to-transparent" />
     </div>
   );
 }

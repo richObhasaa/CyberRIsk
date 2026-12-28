@@ -220,8 +220,22 @@ function LiveOverview({ orgId, role }: { orgId: string; role: OrgRole | null }) 
   }, [orgId]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    dashboardApi
+      .get(orgId)
+      .then((res) => {
+        if (!cancelled) setData(res);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorText(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [orgId]);
 
   const showReviews =
     role === "auditor" || role === "org_admin" || role === "security_lead";
@@ -403,14 +417,14 @@ function DashboardContent() {
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#020403] text-white pt-28 pb-20 px-4 sm:px-8 relative overflow-hidden">
+    <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 pb-20 px-4 sm:px-8 relative overflow-hidden">
       <div className="max-w-6xl mx-auto relative z-10">
         {orgs.length === 0 ? (
           <div className="max-w-lg mx-auto mt-6 rounded-2xl border border-white/10 bg-[#0a0d14]/80 backdrop-blur-xl p-8 shadow-[0_24px_80px_rgba(0,0,0,0.5)]">
             <div className="flex items-center justify-center w-12 h-12 rounded-2xl bg-[#B19EEF]/15 border border-[#B19EEF]/30 text-[#B19EEF] mb-5">
               <Building2 className="w-6 h-6" />
             </div>
-            <h1 className="text-2xl font-bold text-white mb-2">
+            <h1 className="font-display text-2xl font-bold text-white mb-2">
               Create Your First Organization
             </h1>
             <p className="text-sm text-gray-400 mb-6">
@@ -443,7 +457,7 @@ function DashboardContent() {
                       </span>
                     )}
                   </div>
-                  <h1 className="text-3xl font-bold text-white">
+                  <h1 className="font-display text-3xl font-bold text-white">
                     {activeOrg?.name}
                   </h1>
                   <div className="flex flex-wrap items-center gap-3 text-xs text-gray-400">
@@ -707,7 +721,6 @@ function DashboardContent() {
         </Modal>
       )}
 
-      <div className="hidden md:block pointer-events-none absolute inset-x-0 bottom-0 h-80 bg-gradient-to-t from-[#B19EEF]/15 to-transparent" />
     </div>
   );
 }

@@ -5,20 +5,20 @@
     "scripts": {
         "dev": "next dev",
         "build": "next build",
+        "build:e2e": "node -e \"const {execSync}=require('child_process'); execSync('npx next build',{stdio:'inherit',env:{...process.env,BACKEND_INTERNAL_URL:'http://127.0.0.1:4100'}});\"",
         "start": "next start",
-        "lint": "eslint"
+        "lint": "eslint",
+        "test:e2e": "playwright test"
     },
     "dependencies": {
-        "framer-motion": "^12.34.3",
         "jspdf": "^4.2.1",
         "lucide-react": "^0.575.0",
-        "motion": "^12.34.3",
         "next": "^16.5.3",
-        "ogl": "^1.0.11",
         "react": "19.2.3",
         "react-dom": "19.2.3"
     },
     "devDependencies": {
+        "@playwright/test": "^1.66.1",
         "@tailwindcss/postcss": "^4",
         "@types/node": "^20.19.34",
         "@types/react": "^19",

@@ -57,7 +57,7 @@ export default function EvidencePickerDrawer({
 }: EvidencePickerDrawerProps) {
   const [tab, setTab] = useState<"vault" | "upload">("vault");
   const [vault, setVault] = useState<EvidenceArtifact[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(open && orgId));
   const [search, setSearch] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -89,13 +89,42 @@ export default function EvidencePickerDrawer({
     }
   }, [orgId]);
 
-  useEffect(() => {
-    if (open) {
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [prevOrgId, setPrevOrgId] = useState(orgId);
+  if (prevOpen !== open || prevOrgId !== orgId) {
+    setPrevOpen(open);
+    setPrevOrgId(orgId);
+    if (open && orgId) {
       setTab("vault");
       setError(null);
-      void loadVault();
+      setLoading(true);
     }
-  }, [open, loadVault]);
+  }
+
+  useEffect(() => {
+    if (!open || !orgId) return;
+    let cancelled = false;
+    evidenceApi
+      .list(orgId)
+      .then((res) => {
+        if (cancelled) return;
+        setVault(Array.isArray(res.evidence) ? res.evidence : []);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : "Failed to load org evidence vault."
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, orgId]);
 
   useEffect(() => {
     if (!open) return;

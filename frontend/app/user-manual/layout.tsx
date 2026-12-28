@@ -13,9 +13,9 @@ export default function UserManualLayout({
         <div className="flex gap-10">
           <ManualSidebar />
 
-          <main className="flex-1 min-w-0">
+          <div className="flex-1 min-w-0">
             {children}
-          </main>
+          </div>
         </div>
       </div>
     </div>

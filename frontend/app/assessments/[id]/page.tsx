@@ -212,8 +212,11 @@ function WorkspaceContent() {
     };
   }, []);
 
+  const activeOrgId = activeOrg?.id;
+  const activeOrgAudienceTag = activeOrg?.audience_tag;
+
   const loadWorkspace = useCallback(async () => {
-    if (!activeOrg?.id || !assessmentId) return;
+    if (!activeOrgId || !assessmentId) return;
     const seq = ++loadSeq.current;
     const current = () => aliveRef.current && seq === loadSeq.current;
     const startedAt = saveCounter.current;
@@ -221,8 +224,8 @@ function WorkspaceContent() {
     setError(null);
     try {
       const [res, assetsRes] = await Promise.all([
-        assessmentApi.get(activeOrg.id, assessmentId),
-        assetApi.list(activeOrg.id, "active").catch(() => null),
+        assessmentApi.get(activeOrgId, assessmentId),
+        assetApi.list(activeOrgId, "active").catch(() => null),
       ]);
       if (!current()) return;
       setAssessment(res.assessment);
@@ -255,11 +258,59 @@ function WorkspaceContent() {
     } finally {
       if (current()) setLoading(false);
     }
-  }, [activeOrg?.id, assessmentId]);
+  }, [activeOrgId, assessmentId]);
 
   useEffect(() => {
-    void loadWorkspace();
-  }, [loadWorkspace]);
+    if (!activeOrgId || !assessmentId) return;
+    const seq = ++loadSeq.current;
+    let cancelled = false;
+    const current = () => !cancelled && aliveRef.current && seq === loadSeq.current;
+    const startedAt = saveCounter.current;
+    Promise.all([
+      assessmentApi.get(activeOrgId, assessmentId),
+      assetApi.list(activeOrgId, "active").catch(() => null),
+    ])
+      .then(([res, assetsRes]) => {
+        if (!current()) return;
+        setError(null);
+        setAssessment(res.assessment);
+        setNeedsFresh(
+          Array.isArray(res.needsFreshEvidence) ? res.needsFreshEvidence : []
+        );
+        setDomains(Array.isArray(res.domains) ? res.domains : []);
+        setControls(
+          (Array.isArray(res.controls) ? res.controls : []).map((c) => {
+            const saved = savedRecords.current.get(c.id);
+            return saved && saved.n > startedAt
+              ? { ...c, controlAssessment: saved.record }
+              : c;
+          })
+        );
+        setAssetSnapshots(
+          Array.isArray(res.assetSnapshots) ? res.assetSnapshots : []
+        );
+        setActiveAssets(
+          assetsRes && Array.isArray(assetsRes.assets) ? assetsRes.assets : []
+        );
+        setActiveAssetsLoaded(assetsRes !== null);
+      })
+      .catch((err) => {
+        if (!current()) return;
+        setError(
+          err instanceof ApiError
+            ? `${err.code}: ${err.message}`
+            : err instanceof Error
+              ? err.message
+              : "Failed to load assessment workspace."
+        );
+      })
+      .finally(() => {
+        if (current()) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOrgId, assessmentId]);
 
   const orderedDomains = useMemo(() => {
     return DOMAIN_META.map((meta) => {
@@ -291,8 +342,8 @@ function WorkspaceContent() {
       if (roleFilter === "mine") {
         return (
           c.controlAssessment.assigned_to === user?.id ||
-          (activeOrg?.audience_tag != null &&
-            c.audience_tag === activeOrg.audience_tag)
+          (activeOrgAudienceTag != null &&
+            c.audience_tag === activeOrgAudienceTag)
         );
       }
       if (
@@ -304,7 +355,7 @@ function WorkspaceContent() {
       }
       return true;
     });
-  }, [controls, selectedDomain, roleFilter, user?.id, activeOrg?.audience_tag]);
+  }, [controls, selectedDomain, roleFilter, user?.id, activeOrgAudienceTag]);
 
   const allAnswered = useMemo(() => {
     if (controls.length === 0) return false;
@@ -649,7 +700,7 @@ function WorkspaceContent() {
   const st = assessment ? STATUS_BADGE[assessment.status] : null;
 
   return (
-    <div className="min-h-screen w-full bg-[#020403] text-white pt-24 pb-20 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 pb-20 px-4 sm:px-6 lg:px-8">
       <div className="max-w-[1400px] mx-auto space-y-5">
         {/* Top Bar */}
         <header className="rounded-2xl border border-white/10 bg-[#0a0d14]/85 backdrop-blur-xl p-5 flex flex-col lg:flex-row lg:flex-wrap lg:items-center justify-between gap-4">
@@ -676,7 +727,7 @@ function WorkspaceContent() {
               )}
             </div>
 
-            <h1 className="text-2xl font-bold text-white truncate">
+            <h1 className="font-display text-2xl font-bold text-white truncate">
               {assessment?.title ?? "Assessment Workspace"}
             </h1>
             {assessment && (
@@ -982,7 +1033,7 @@ function WorkspaceContent() {
               </aside>
 
               {/* Main Control Panel */}
-              <main className="space-y-4 min-w-0">
+              <div className="space-y-4 min-w-0">
                 {filteredControls.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-white/15 bg-[#0a0d14]/60 p-12 text-center text-sm text-gray-400">
                     No controls match the selected function and role filter.
@@ -1016,7 +1067,7 @@ function WorkspaceContent() {
                     />
                   ))
                 )}
-              </main>
+              </div>
             </div>
           </>
         )}
