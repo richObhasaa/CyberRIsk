@@ -119,7 +119,7 @@ function AssetsContent() {
 
   const [tab, setTab] = useState<AssetStatus>("active");
   const [assets, setAssets] = useState<OrgAsset[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => Boolean(activeOrg?.id));
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -145,12 +145,14 @@ function AssetsContent() {
   const [drawerFindings, setDrawerFindings] = useState<ScanFinding[] | null>(null);
   const [drawerDiff, setDrawerDiff] = useState<ScanDiffResult | null>(null);
 
+  const activeOrgId = activeOrg?.id;
+
   const loadAssets = useCallback(async () => {
-    if (!activeOrg?.id) return;
+    if (!activeOrgId) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await assetApi.list(activeOrg.id, tab);
+      const res = await assetApi.list(activeOrgId, tab);
       setAssets(Array.isArray(res.assets) ? res.assets : []);
     } catch (err) {
       setError(
@@ -163,11 +165,43 @@ function AssetsContent() {
     } finally {
       setLoading(false);
     }
-  }, [activeOrg?.id, tab]);
+  }, [activeOrgId, tab]);
+
+  const [prevLoadKey, setPrevLoadKey] = useState({ activeOrgId, tab });
+  if (prevLoadKey.activeOrgId !== activeOrgId || prevLoadKey.tab !== tab) {
+    setPrevLoadKey({ activeOrgId, tab });
+    if (activeOrgId) {
+      setLoading(true);
+      setError(null);
+    }
+  }
 
   useEffect(() => {
-    void loadAssets();
-  }, [loadAssets]);
+    if (!activeOrgId) return;
+    let cancelled = false;
+    assetApi
+      .list(activeOrgId, tab)
+      .then((res) => {
+        if (cancelled) return;
+        setAssets(Array.isArray(res.assets) ? res.assets : []);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Failed to load assets."
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOrgId, tab]);
 
   useEffect(() => {
     if (!formOpen && !retiringAsset) return;
@@ -349,10 +383,10 @@ function AssetsContent() {
 
   if (!activeOrg) {
     return (
-      <div className="min-h-screen w-full bg-[#020403] text-white pt-32 px-4">
+      <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 px-4">
         <div className="max-w-lg mx-auto rounded-2xl border border-white/10 bg-[#0a0d14]/80 p-8 text-center">
           <Server className="w-8 h-8 text-[#B19EEF] mx-auto mb-3" />
-          <h1 className="text-xl font-bold mb-2">No Active Organization</h1>
+          <h1 className="font-display text-xl font-bold mb-2">No Active Organization</h1>
           <p className="text-sm text-gray-400 mb-6">
             Create or select an organization from your dashboard to manage assets and verify domains.
           </p>
@@ -368,7 +402,7 @@ function AssetsContent() {
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#020403] text-white pt-28 pb-20 px-4 sm:px-8 relative overflow-hidden">
+    <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 pb-20 px-4 sm:px-8 relative overflow-hidden">
       <div className="max-w-7xl mx-auto space-y-6 relative z-10">
         {/* Header */}
         <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
@@ -380,7 +414,7 @@ function AssetsContent() {
               <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
             </Link>
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-3xl font-bold text-white">Asset Registry</h1>
+              <h1 className="font-display text-3xl font-bold text-white">Asset Registry</h1>
               <span className="rounded-full border border-[#B19EEF]/30 bg-[#B19EEF]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#d3c8fa]">
                 {activeOrg.name}
               </span>
@@ -995,7 +1029,6 @@ function AssetsContent() {
         onClose={() => setDrawerOpen(false)}
       />
 
-      <div className="hidden md:block pointer-events-none absolute inset-x-0 bottom-0 h-80 bg-gradient-to-t from-[#B19EEF]/15 to-transparent" />
     </div>
   );
 }

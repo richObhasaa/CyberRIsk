@@ -98,35 +98,85 @@ export default function ScanResultDrawer({
     }
   }, []);
 
+  const [prevDrawerKey, setPrevDrawerKey] = useState({
+    open,
+    assetId: asset?.id ?? null,
+    orgId,
+    initialScan,
+    initialFindings,
+    initialDiff,
+  });
+  if (
+    prevDrawerKey.open !== open ||
+    prevDrawerKey.assetId !== (asset?.id ?? null) ||
+    prevDrawerKey.orgId !== orgId ||
+    prevDrawerKey.initialScan !== initialScan ||
+    prevDrawerKey.initialFindings !== initialFindings ||
+    prevDrawerKey.initialDiff !== initialDiff
+  ) {
+    setPrevDrawerKey({
+      open,
+      assetId: asset?.id ?? null,
+      orgId,
+      initialScan,
+      initialFindings,
+      initialDiff,
+    });
+    if (open && asset && orgId) {
+      setError(null);
+      setLoadingHistory(true);
+      if (initialScan) {
+        setSelectedScan(initialScan);
+        setFindings(initialFindings ?? []);
+        setDiff(initialDiff ?? initialScan.diff_json ?? null);
+      } else {
+        setSelectedScan(null);
+        setFindings([]);
+        setDiff(null);
+      }
+    }
+  }
+
   useEffect(() => {
     if (!open || !asset || !orgId) return;
 
     let cancelled = false;
-    setError(null);
-
-    if (initialScan) {
-      setSelectedScan(initialScan);
-      setFindings(initialFindings ?? []);
-      setDiff(initialDiff ?? initialScan.diff_json ?? null);
-    } else {
-      setSelectedScan(null);
-      setFindings([]);
-      setDiff(null);
-    }
+    const assetId = asset.id;
 
     async function loadHistory() {
-      if (!asset) return;
-      setLoadingHistory(true);
       try {
-        const res = await assetApi.listScans(orgId, asset.id);
+        const res = await assetApi.listScans(orgId, assetId);
         if (cancelled) return;
         const list = Array.isArray(res.scans) ? res.scans : [];
         setHistory(list);
 
-        if (!initialScan && list.length > 0) {
-          await loadScanDetails(list[0].id);
-        } else if (initialScan && !initialFindings) {
-          await loadScanDetails(initialScan.id);
+        const targetScanId =
+          !initialScan && list.length > 0
+            ? list[0].id
+            : initialScan && !initialFindings
+              ? initialScan.id
+              : null;
+
+        if (targetScanId) {
+          setLoadingFindings(true);
+          try {
+            const detailRes = await scannerApi.getScan(targetScanId);
+            if (cancelled) return;
+            setSelectedScan(detailRes.scan);
+            setFindings(Array.isArray(detailRes.findings) ? detailRes.findings : []);
+            setDiff(detailRes.scan.diff_json ?? null);
+          } catch (err) {
+            if (cancelled) return;
+            setError(
+              err instanceof ApiError
+                ? err.message
+                : err instanceof Error
+                  ? err.message
+                  : "Failed to load scan details."
+            );
+          } finally {
+            if (!cancelled) setLoadingFindings(false);
+          }
         }
       } catch (err) {
         if (cancelled) return;
@@ -146,7 +196,7 @@ export default function ScanResultDrawer({
     return () => {
       cancelled = true;
     };
-  }, [open, asset, orgId, initialScan, initialFindings, initialDiff, loadScanDetails]);
+  }, [open, asset, orgId, initialScan, initialFindings, initialDiff]);
 
   useEffect(() => {
     if (!open) return;

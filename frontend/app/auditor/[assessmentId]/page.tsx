@@ -169,10 +169,59 @@ function AuditorReviewContent() {
     [orgId, assessmentId]
   );
 
+  const [prevLoadScope, setPrevLoadScope] = useState(scope);
+  if (prevLoadScope !== scope) {
+    setPrevLoadScope(scope);
+    if (orgId && assessmentId) {
+      setLoading(true);
+      setError(null);
+    }
+  }
+
   useEffect(() => {
-    scopeRef.current = `${orgId}/${assessmentId}`;
-    void loadData();
-  }, [loadData, orgId, assessmentId]);
+    const loadScope = `${orgId}/${assessmentId}`;
+    scopeRef.current = loadScope;
+    if (!orgId || !assessmentId) return;
+    let cancelled = false;
+    assessmentApi
+      .get(orgId, assessmentId)
+      .then((res) => {
+        if (cancelled || scopeRef.current !== loadScope) return;
+        setError(null);
+        setAssessment(res.assessment);
+        const list = Array.isArray(res.controls) ? res.controls : [];
+        setControls(list);
+        setAssetSnapshots(
+          Array.isArray(res.assetSnapshots) ? res.assetSnapshots : []
+        );
+        setExcludedProdAssets(
+          Array.isArray(res.excludedProdAssets) ? res.excludedProdAssets : []
+        );
+        setDraftState((prev) => {
+          const old = prev.scope === loadScope ? prev.map : NO_DRAFTS;
+          const map: Record<string, DraftReviewState> = {};
+          for (const c of list) {
+            const cur = old[c.id];
+            map[c.id] = cur?.dirty ? cur : serverDraft(c);
+          }
+          return { scope: loadScope, map };
+        });
+      })
+      .catch((err) => {
+        if (cancelled || scopeRef.current !== loadScope) return;
+        setError(
+          err instanceof ApiError
+            ? `${err.code}: ${err.message}`
+            : "Failed to load assessment for review."
+        );
+      })
+      .finally(() => {
+        if (!cancelled && scopeRef.current === loadScope) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [orgId, assessmentId]);
 
   function updateDraft(
     controlId: string,
@@ -440,7 +489,7 @@ function AuditorReviewContent() {
   const isReviewable = assessment?.status === "submitted";
 
   return (
-    <div className="min-h-screen w-full bg-[#020403] text-white pt-24 pb-20 px-4 sm:px-8">
+    <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 pb-20 px-4 sm:px-8">
       <div className="max-w-7xl mx-auto space-y-5">
         {/* Header */}
         <header className="rounded-2xl border border-white/10 bg-[#0a0d14]/85 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -470,7 +519,7 @@ function AuditorReviewContent() {
                 </span>
               )}
             </div>
-            <h1 className="text-2xl font-bold text-white truncate flex items-center gap-2">
+            <h1 className="font-display text-2xl font-bold text-white truncate flex items-center gap-2">
               <ShieldCheck className="w-6 h-6 text-amber-400 shrink-0" />
               {assessment?.title ?? "Auditor Review"}
             </h1>

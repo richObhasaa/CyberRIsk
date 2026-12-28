@@ -701,8 +701,29 @@ function PoamContent({
   }, [orgId]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    Promise.all([
+      poamApi.list(orgId),
+      orgApi.listMembers(orgId).catch(() => null),
+    ])
+      .then(([poamRes, memberRes]) => {
+        if (cancelled) return;
+        setItems(Array.isArray(poamRes.items) ? poamRes.items : []);
+        if (memberRes) {
+          setMembers(Array.isArray(memberRes.members) ? memberRes.members : []);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(errorMessage(err, "Failed to load remediation items."));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [orgId]);
 
   function setBusy(id: string, on: boolean) {
     setBusyIds((prev) => {
@@ -875,7 +896,7 @@ function PoamContent({
     "rounded-lg border border-white/15 bg-[#0b0e16] px-2.5 py-2 text-xs text-white focus:outline-none focus:border-[#B19EEF]/60";
 
   return (
-    <div className="min-h-screen w-full bg-[#020403] text-white pt-28 pb-20 px-4 sm:px-8 relative overflow-hidden">
+    <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 pb-20 px-4 sm:px-8 relative overflow-hidden">
       <div className="max-w-5xl mx-auto relative z-10 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="space-y-1.5">
@@ -886,7 +907,7 @@ function PoamContent({
               <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
               Back to Dashboard
             </Link>
-            <h1 className="text-3xl font-bold text-white flex items-center gap-2.5">
+            <h1 className="font-display text-3xl font-bold text-white flex items-center gap-2.5">
               <ClipboardList className="w-7 h-7 text-[#B19EEF]" aria-hidden="true" />
               POA&amp;M Tracker
             </h1>
@@ -1137,7 +1158,7 @@ function PoamGate() {
   const { activeOrg, role, user } = useOrg();
   if (!activeOrg) {
     return (
-      <div className="min-h-screen w-full bg-[#020403] text-white pt-28 px-4">
+      <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 px-4">
         <div className="max-w-xl mx-auto rounded-2xl border border-white/10 bg-[#0a0d14]/80 p-10 text-center text-sm text-gray-400">
           No active organization selected. Return to{" "}
           <Link href="/dashboard" className="text-[#B19EEF] underline">

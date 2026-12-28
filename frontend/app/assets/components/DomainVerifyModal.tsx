@@ -83,13 +83,45 @@ export default function DomainVerifyModal({
     }
   }, [orgId]);
 
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [prevOrgId, setPrevOrgId] = useState(orgId);
+  if (prevOpen !== open || prevOrgId !== orgId) {
+    setPrevOpen(open);
+    setPrevOrgId(orgId);
+    if (open) {
+      setFeedback(null);
+      setError(null);
+      setCopiedId(null);
+      if (orgId) setLoading(true);
+    }
+  }
+
   useEffect(() => {
-    if (!open) return;
-    setFeedback(null);
-    setError(null);
-    setCopiedId(null);
-    void loadDomains();
-  }, [open, loadDomains]);
+    if (!open || !orgId) return;
+    let cancelled = false;
+    domainApi
+      .list(orgId)
+      .then((res) => {
+        if (cancelled) return;
+        setDomains(Array.isArray(res.domains) ? res.domains : []);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Failed to load organization domains."
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, orgId]);
 
   useEffect(() => {
     if (!open) return;

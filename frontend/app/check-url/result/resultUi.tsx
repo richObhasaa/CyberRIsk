@@ -229,7 +229,7 @@ export default function ResultUI({
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#020403] text-white pt-28 pb-20 px-4 sm:px-8 relative overflow-hidden">
+    <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 pb-20 px-4 sm:px-8 relative overflow-hidden">
       <div className="max-w-5xl mx-auto space-y-6 relative z-10">
         {/* Action Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -709,7 +709,6 @@ export default function ResultUI({
         </div>
       )}
 
-      <div className="hidden md:block pointer-events-none absolute inset-x-0 bottom-0 h-80 bg-gradient-to-t from-[#B19EEF]/15 to-transparent" />
     </div>
   );
 }

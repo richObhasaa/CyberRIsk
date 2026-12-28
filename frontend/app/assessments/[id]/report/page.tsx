@@ -282,8 +282,35 @@ function ReportContent({
   }, [orgId, assessmentId]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    Promise.all([
+      assessmentApi.report(orgId, assessmentId),
+      orgApi.listMembers(orgId).catch(() => null),
+    ])
+      .then(([report, memberRes]) => {
+        if (cancelled) return;
+        if (memberRes) {
+          setMembers(Array.isArray(memberRes.members) ? memberRes.members : []);
+        }
+        setState({ kind: "ready", report });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.code === "ASSESSMENT_NOT_FINALIZED") {
+          setState({ kind: "not_finalized" });
+        } else if (err instanceof ApiError && err.status === 404) {
+          setState({ kind: "not_found" });
+        } else {
+          setState({
+            kind: "error",
+            message: errorMessage(err, "Failed to load the report."),
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [orgId, assessmentId]);
 
   const ownerLabel = useMemo(
     () =>
@@ -359,7 +386,7 @@ function ReportContent({
 
   if (state.kind === "loading") {
     return (
-      <div className="min-h-screen w-full bg-[#020403] text-white pt-28 px-4">
+      <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 px-4">
         <div
           role="status"
           className="max-w-xl mx-auto rounded-2xl border border-white/10 bg-[#0a0d14]/80 p-10 text-center text-sm text-gray-400"
@@ -372,13 +399,13 @@ function ReportContent({
 
   if (state.kind !== "ready") {
     return (
-      <div className="min-h-screen w-full bg-[#020403] text-white pt-28 px-4 sm:px-8">
+      <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 px-4 sm:px-8">
         <div className="max-w-xl mx-auto space-y-4">
           {backLink}
           <div className="rounded-2xl border border-white/10 bg-[#0a0d14]/80 p-8 space-y-3">
             {state.kind === "not_finalized" && (
               <>
-                <h1 className="text-xl font-bold flex items-center gap-2">
+                <h1 className="font-display text-xl font-bold flex items-center gap-2">
                   <Lock className="w-5 h-5 text-[#B19EEF]" aria-hidden="true" />
                   Report not available yet
                 </h1>
@@ -392,7 +419,7 @@ function ReportContent({
             )}
             {state.kind === "not_found" && (
               <>
-                <h1 className="text-xl font-bold">Assessment not found</h1>
+                <h1 className="font-display text-xl font-bold">Assessment not found</h1>
                 <p className="text-sm text-gray-300">
                   This assessment does not exist in the active organization.
                 </p>
@@ -400,7 +427,7 @@ function ReportContent({
             )}
             {state.kind === "error" && (
               <>
-                <h1 className="text-xl font-bold">Could not load the report</h1>
+                <h1 className="font-display text-xl font-bold">Could not load the report</h1>
                 <p role="alert" className="text-sm text-red-300">
                   {state.message}
                 </p>
@@ -440,12 +467,12 @@ function ReportContent({
   if (!report.frozen.executiveSummary) notFrozen.push("the executive summary");
 
   return (
-    <div className="min-h-screen w-full bg-[#020403] text-white pt-28 pb-20 px-4 sm:px-8 relative overflow-hidden">
+    <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 pb-20 px-4 sm:px-8 relative overflow-hidden">
       <div className="max-w-5xl mx-auto relative z-10 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="space-y-1.5 min-w-0">
             {backLink}
-            <h1 className="text-2xl sm:text-3xl font-bold text-white flex items-start gap-2.5 break-words">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-white flex items-start gap-2.5 break-words">
               <FileText className="w-7 h-7 text-[#B19EEF] shrink-0 mt-0.5" aria-hidden="true" />
               <span className="min-w-0">Gap report: {a.title}</span>
             </h1>
@@ -819,7 +846,7 @@ function ReportGate() {
 
   if (!activeOrg || !assessmentId) {
     return (
-      <div className="min-h-screen w-full bg-[#020403] text-white pt-28 px-4">
+      <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 px-4">
         <div className="max-w-xl mx-auto rounded-2xl border border-white/10 bg-[#0a0d14]/80 p-10 text-center text-sm text-gray-400">
           No active organization selected. Return to{" "}
           <Link href="/dashboard" className="text-[#B19EEF] underline">

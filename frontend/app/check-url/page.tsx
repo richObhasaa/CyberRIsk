@@ -16,11 +16,10 @@ import {
 import ProtectedRoute from "../components/ProtectedRoute";
 import { useOrg } from "../context/OrgContext";
 import { ApiError, scannerApi } from "../lib/apiClient";
-import LoggedInAsBar from "../components/LoggedInAsBar";
 
 function QuickScanContent() {
   const router = useRouter();
-  const { user, activeOrg } = useOrg();
+  const { activeOrg } = useOrg();
 
   const [url, setUrl] = useState("");
   const [loading, setLoading] = useState(false);
@@ -65,14 +64,14 @@ function QuickScanContent() {
   }
 
   return (
-    <div className="relative w-full min-h-screen bg-[#020403] text-white pt-28 pb-20 px-4 sm:px-8 flex flex-col items-center justify-center overflow-hidden">
+    <div className="relative w-full min-h-screen bg-[#020403] text-white pt-6 lg:pt-8 pb-20 px-4 sm:px-8 flex flex-col items-center justify-center overflow-hidden">
       <div className="w-full max-w-xl relative z-10 space-y-5">
         {!activeOrg ? (
           <div className="rounded-2xl border border-white/10 bg-[#0a0d14]/85 backdrop-blur-xl p-8 text-center shadow-[0_24px_80px_rgba(0,0,0,0.5)]">
             <div className="w-12 h-12 rounded-2xl bg-[#B19EEF]/15 border border-[#B19EEF]/30 text-[#B19EEF] flex items-center justify-center mx-auto mb-4">
               <Building2 className="w-6 h-6" />
             </div>
-            <h1 className="text-2xl font-bold text-white mb-2">
+            <h1 className="font-display text-2xl font-bold text-white mb-2">
               Organization Required
             </h1>
             <p className="text-sm text-gray-400 mb-6">
@@ -94,7 +93,7 @@ function QuickScanContent() {
                 <Globe className="w-3.5 h-3.5" />
                 Assetra Quick Scanner · {activeOrg.name}
               </div>
-              <h1 className="text-3xl sm:text-4xl font-bold text-white tracking-tight">
+              <h1 className="font-display text-3xl sm:text-4xl font-bold text-white tracking-tight">
                 Check URL Security Posture
               </h1>
               <p className="text-sm text-gray-400 max-w-md mx-auto">
@@ -186,9 +185,6 @@ function QuickScanContent() {
           </>
         )}
       </div>
-
-      <div className="hidden md:block pointer-events-none absolute inset-x-0 bottom-0 h-96 bg-gradient-to-t from-[#B19EEF]/20 to-transparent" />
-      <LoggedInAsBar userEmail={user?.email ?? ""} />
     </div>
   );
 }

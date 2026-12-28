@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Shield } from "lucide-react";
+import { AssetraLogo } from "../components/AssetraLogo";
 import {
   TextInput,
   PasswordInput,
@@ -188,18 +188,13 @@ function AuthPageInner() {
   const showPassword = mode === "login" || mode === "register";
 
   return (
-    <div className="relative min-h-screen w-full flex items-start justify-center pt-28 pb-16 overflow-hidden">
+    <div className="relative min-h-screen w-full flex items-start justify-center pt-12 pb-16 overflow-hidden">
       <div className="flex flex-col items-center justify-center w-full max-w-sm p-7 border border-white/10 bg-[#07090e]/80 backdrop-blur-xl rounded-2xl mx-4 z-10 shadow-[0_24px_80px_rgba(0,0,0,0.6)]">
-        <div className="flex items-center gap-2 mb-5 text-[#B19EEF]">
-          <Shield className="w-5 h-5" />
-          <span className="text-sm font-semibold tracking-widest uppercase text-white">
-            Assetra
-          </span>
-        </div>
+        <AssetraLogo size="md" className="mb-5" />
 
         <h1
           key={`title-${animKey}`}
-          className={`text-2xl font-bold ${
+          className={`font-display text-2xl font-bold ${
             error || message ? "mb-2" : "mb-6"
           } text-white fade-up`}
         >

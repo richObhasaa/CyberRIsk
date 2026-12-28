@@ -49,16 +49,47 @@ function ResultContent() {
     }
   }, [scanId]);
 
+  const [prevScanId, setPrevScanId] = useState(scanId);
+  if (prevScanId !== scanId) {
+    setPrevScanId(scanId);
+    setLoading(Boolean(scanId));
+    setError(null);
+  }
+
   useEffect(() => {
-    void loadScan();
-  }, [loadScan]);
+    if (!scanId) return;
+    let cancelled = false;
+    scannerApi
+      .getScan(scanId)
+      .then((res) => {
+        if (cancelled) return;
+        setScan(res.scan);
+        setFindings(Array.isArray(res.findings) ? res.findings : []);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Unable to load scan report."
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scanId]);
 
   if (!scanId) {
     return (
-      <div className="min-h-screen w-full bg-[#020403] text-white pt-32 px-4">
+      <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 px-4">
         <div className="max-w-lg mx-auto rounded-2xl border border-white/10 bg-[#0a0d14]/85 p-8 text-center space-y-4">
           <Search className="w-8 h-8 text-[#B19EEF] mx-auto" />
-          <h1 className="text-xl font-bold">No Scan Selected</h1>
+          <h1 className="font-display text-xl font-bold">No Scan Selected</h1>
           <p className="text-sm text-gray-400">
             Missing <code className="text-gray-300">scanId</code> query parameter.
             Run a new passive quick scan to view persisted results.
@@ -88,10 +119,10 @@ function ResultContent() {
 
   if (error || !scan) {
     return (
-      <div className="min-h-screen w-full bg-[#020403] text-white pt-32 px-4">
+      <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 px-4">
         <div className="max-w-lg mx-auto rounded-2xl border border-red-500/30 bg-[#0a0d14]/85 p-8 text-center space-y-4">
           <AlertCircle className="w-8 h-8 text-red-400 mx-auto" />
-          <h1 className="text-xl font-bold">Failed to Load Scan</h1>
+          <h1 className="font-display text-xl font-bold">Failed to Load Scan</h1>
           <p className="text-sm text-red-200/90">
             {error || "Scan record could not be found."}
           </p>

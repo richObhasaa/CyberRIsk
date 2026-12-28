@@ -1,14 +1,27 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import { Plus_Jakarta_Sans, Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import BackendStartupGate from "./components/BackendStartupGate";
-import NavbarWrapper from "./components/NavbarWrapper";
-import { NavbarProvider } from "@/app/context/NavbarContext";
+import { AppShell } from "./components/AppShell";
 import { OrgProvider } from "@/app/context/OrgContext";
+
+const plusJakarta = Plus_Jakarta_Sans({
+  subsets: ["latin"],
+  weight: ["600", "700"],
+  variable: "--font-plus-jakarta",
+  display: "swap",
+});
 
 const inter = Inter({
   subsets: ["latin"],
   variable: "--font-inter",
+  display: "swap",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500"],
+  variable: "--font-jetbrains-mono",
   display: "swap",
 });
 
@@ -22,14 +35,14 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className="dark">
-      <body className={`${inter.variable} font-inter antialiased bg-[#020403] text-white`}>
+    <html
+      lang="en"
+      className={`dark ${plusJakarta.variable} ${inter.variable} ${jetbrainsMono.variable}`}
+    >
+      <body className="font-sans antialiased bg-[#020403] text-[#F3F4F6]">
         <BackendStartupGate>
           <OrgProvider>
-            <NavbarProvider>
-              <NavbarWrapper />
-              {children}
-            </NavbarProvider>
+            <AppShell>{children}</AppShell>
           </OrgProvider>
         </BackendStartupGate>
       </body>

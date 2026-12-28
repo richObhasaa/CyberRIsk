@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw, Server, Shield, WifiOff } from "lucide-react";
+import { AssetraLogo } from "./AssetraLogo";
 
 const HEALTH_ENDPOINT = "/api/v1/health";
 const ATTEMPT_TIMEOUT_MS = 8_000;
@@ -166,9 +167,7 @@ export default function BackendStartupGate({
             </div>
           </div>
 
-          <span className="text-xs font-semibold tracking-[0.2em] uppercase text-[#B19EEF]">
-            Assetra
-          </span>
+          <AssetraLogo size="md" />
         </div>
 
         {/* Status Copy */}

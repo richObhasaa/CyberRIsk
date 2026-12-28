@@ -73,11 +73,8 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     writeStoredOrgId(orgId);
   }, []);
 
-  const refreshOrgs = useCallback(async (): Promise<Organization[]> => {
-    const res = await orgApi.list();
-    const list = Array.isArray(res.organizations) ? res.organizations : [];
+  const applyOrgsList = useCallback((list: Organization[]) => {
     setOrgs(list);
-
     setActiveOrgIdState((current) => {
       const candidate = current || readStoredOrgId();
       const matched = candidate
@@ -87,48 +84,57 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       writeStoredOrgId(nextId);
       return nextId;
     });
+  }, []);
 
+  const refreshOrgs = useCallback(async (): Promise<Organization[]> => {
+    const res = await orgApi.list();
+    const list = Array.isArray(res.organizations) ? res.organizations : [];
+    applyOrgsList(list);
     return list;
+  }, [applyOrgsList]);
+
+  const fetchSession = useCallback(async (): Promise<{
+    user: AuthUser | null;
+    orgs: Organization[];
+  }> => {
+    let meRes: { success: boolean; user: AuthUser };
+    try {
+      meRes = await authApi.me();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        const refreshed = await refreshAuthCookies();
+        if (!refreshed) return { user: null, orgs: [] };
+        meRes = await authApi.me();
+      } else {
+        throw err;
+      }
+    }
+
+    const currentUser = meRes.user ?? null;
+    if (!currentUser) return { user: null, orgs: [] };
+
+    try {
+      const res = await orgApi.list();
+      return {
+        user: currentUser,
+        orgs: Array.isArray(res.organizations) ? res.organizations : [],
+      };
+    } catch {
+      return { user: currentUser, orgs: [] };
+    }
   }, []);
 
   const refreshSession = useCallback(async (): Promise<AuthUser | null> => {
     try {
-      let meRes: { success: boolean; user: AuthUser };
-      try {
-        meRes = await authApi.me();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
-          const refreshed = await refreshAuthCookies();
-          if (!refreshed) {
-            setUser(null);
-            setOrgs([]);
-            setActiveOrgIdState(null);
-            writeStoredOrgId(null);
-            return null;
-          }
-          meRes = await authApi.me();
-        } else {
-          throw err;
-        }
-      }
-
-      const currentUser = meRes.user ?? null;
+      const { user: currentUser, orgs: list } = await fetchSession();
       setUser(currentUser);
-
-      if (currentUser) {
-        try {
-          await refreshOrgs();
-        } catch {
-          setOrgs([]);
-          setActiveOrgIdState(null);
-          writeStoredOrgId(null);
-        }
+      if (currentUser && list.length > 0) {
+        applyOrgsList(list);
       } else {
         setOrgs([]);
         setActiveOrgIdState(null);
         writeStoredOrgId(null);
       }
-
       return currentUser;
     } catch {
       setUser(null);
@@ -139,11 +145,36 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [refreshOrgs]);
+  }, [fetchSession, applyOrgsList]);
 
   useEffect(() => {
-    void refreshSession();
-  }, [refreshSession]);
+    let cancelled = false;
+    fetchSession()
+      .then(({ user: currentUser, orgs: list }) => {
+        if (cancelled) return;
+        setUser(currentUser);
+        if (currentUser && list.length > 0) {
+          applyOrgsList(list);
+        } else {
+          setOrgs([]);
+          setActiveOrgIdState(null);
+          writeStoredOrgId(null);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setUser(null);
+        setOrgs([]);
+        setActiveOrgIdState(null);
+        writeStoredOrgId(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchSession, applyOrgsList]);
 
   const activeOrg = useMemo(() => {
     if (orgs.length === 0) return null;

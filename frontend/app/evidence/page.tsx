@@ -105,7 +105,7 @@ function EvidenceVaultContent() {
   const isAuditor = role === "auditor";
 
   const [items, setItems] = useState<EvidenceArtifact[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => Boolean(activeOrg?.id));
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -138,12 +138,14 @@ function EvidenceVaultContent() {
   // Filter
   const [statusFilter, setStatusFilter] = useState<"all" | AuditorStatus | "expired">("all");
 
+  const activeOrgId = activeOrg?.id;
+
   const loadEvidence = useCallback(async () => {
-    if (!activeOrg?.id) return;
+    if (!activeOrgId) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await evidenceApi.list(activeOrg.id);
+      const res = await evidenceApi.list(activeOrgId);
       setItems(Array.isArray(res.evidence) ? res.evidence : []);
     } catch (err) {
       setError(
@@ -156,11 +158,43 @@ function EvidenceVaultContent() {
     } finally {
       setLoading(false);
     }
-  }, [activeOrg?.id]);
+  }, [activeOrgId]);
+
+  const [prevOrgId, setPrevOrgId] = useState(activeOrgId);
+  if (prevOrgId !== activeOrgId) {
+    setPrevOrgId(activeOrgId);
+    if (activeOrgId) {
+      setLoading(true);
+      setError(null);
+    }
+  }
 
   useEffect(() => {
-    void loadEvidence();
-  }, [loadEvidence]);
+    if (!activeOrgId) return;
+    let cancelled = false;
+    evidenceApi
+      .list(activeOrgId)
+      .then((res) => {
+        if (cancelled) return;
+        setItems(Array.isArray(res.evidence) ? res.evidence : []);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Failed to load evidence vault."
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOrgId]);
 
   function handlePickedFile(file: File | null) {
     setUploadError(null);
@@ -352,7 +386,7 @@ function EvidenceVaultContent() {
   }, [items]);
 
   return (
-    <div className="min-h-screen w-full bg-[#020403] text-white pt-28 pb-20 px-4 sm:px-8 relative overflow-hidden">
+    <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 pb-20 px-4 sm:px-8 relative overflow-hidden">
       <div className="max-w-7xl mx-auto relative z-10 space-y-6">
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -364,7 +398,7 @@ function EvidenceVaultContent() {
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Dashboard
             </Link>
-            <h1 className="text-3xl font-bold text-white flex items-center gap-2.5">
+            <h1 className="font-display text-3xl font-bold text-white flex items-center gap-2.5">
               <FileCheck2 className="w-7 h-7 text-[#B19EEF]" />
               Evidence Vault
             </h1>

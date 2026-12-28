@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
@@ -73,6 +73,17 @@ interface ScopingPanelProps {
   onScansComplete: () => Promise<void>;
 }
 
+function computeInitialSelection(
+  assetSnapshots: AssessmentAssetSnapshot[],
+  activeAssets: OrgAsset[],
+  activeAssetsLoaded: boolean
+): string[] {
+  const ids = assetSnapshots.map((s) => s.asset_id);
+  return activeAssetsLoaded
+    ? ids.filter((id) => activeAssets.some((a) => a.id === id))
+    : ids;
+}
+
 export default function ScopingPanel({
   orgId,
   assessmentId,
@@ -92,27 +103,43 @@ export default function ScopingPanel({
   }));
   // Start from the snapshot assets that are still active; a retired asset cannot be unticked, so it must not be sent.
   // If the active list did not load, keep the snapshot as it is and block saving instead of clearing the scope.
-  const initialSelection = (): string[] => {
-    const ids = assetSnapshots.map((s) => s.asset_id);
-    return activeAssetsLoaded
-      ? ids.filter((id) => activeAssets.some((a) => a.id === id))
-      : ids;
-  };
-  const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>(initialSelection);
+  const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>(() =>
+    computeInitialSelection(assetSnapshots, activeAssets, activeAssetsLoaded)
+  );
   const retiredSnapshots = activeAssetsLoaded
     ? assetSnapshots.filter((s) => !activeAssets.some((a) => a.id === s.asset_id))
     : [];
 
   // Sync local scoping state whenever the active assessment or refreshed snapshots change
-  useEffect(() => {
+  const [prevScopeProps, setPrevScopeProps] = useState({
+    assessmentId,
+    scopingAnswers,
+    assetSnapshots,
+    activeAssets,
+    activeAssetsLoaded,
+  });
+  if (
+    prevScopeProps.assessmentId !== assessmentId ||
+    prevScopeProps.scopingAnswers !== scopingAnswers ||
+    prevScopeProps.assetSnapshots !== assetSnapshots ||
+    prevScopeProps.activeAssets !== activeAssets ||
+    prevScopeProps.activeAssetsLoaded !== activeAssetsLoaded
+  ) {
+    setPrevScopeProps({
+      assessmentId,
+      scopingAnswers,
+      assetSnapshots,
+      activeAssets,
+      activeAssetsLoaded,
+    });
     setLocalAnswers({
       ...DEFAULT_SCOPING_ANSWERS,
       ...scopingAnswers,
     });
-    setSelectedAssetIds(initialSelection());
-    // initialSelection reads the same props that are listed here
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [assessmentId, scopingAnswers, assetSnapshots, activeAssets, activeAssetsLoaded]);
+    setSelectedAssetIds(
+      computeInitialSelection(assetSnapshots, activeAssets, activeAssetsLoaded)
+    );
+  }
   const [saving, setSaving] = useState(false);
   const [scanningAll, setScanningAll] = useState(false);
   const [scanProgress, setScanProgress] = useState<string | null>(null);

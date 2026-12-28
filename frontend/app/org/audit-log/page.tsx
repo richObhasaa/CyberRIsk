@@ -123,15 +123,17 @@ function AuditLogContent() {
   const [appliedAction, setAppliedAction] = useState("");
   const [entityType, setEntityType] = useState("all");
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => Boolean(activeOrg?.id && canView));
   const [error, setError] = useState<string | null>(null);
 
+  const activeOrgId = activeOrg?.id;
+
   const loadLogs = useCallback(async () => {
-    if (!activeOrg?.id || !canView) return;
+    if (!activeOrgId || !canView) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await orgApi.listAuditLogs(activeOrg.id, {
+      const res = await orgApi.listAuditLogs(activeOrgId, {
         limit: PAGE_LIMIT,
         offset,
         action: appliedAction.trim() || undefined,
@@ -150,18 +152,68 @@ function AuditLogContent() {
     } finally {
       setLoading(false);
     }
-  }, [activeOrg?.id, canView, offset, appliedAction, entityType]);
+  }, [activeOrgId, canView, offset, appliedAction, entityType]);
+
+  const [prevQueryKey, setPrevQueryKey] = useState({
+    activeOrgId,
+    canView,
+    offset,
+    appliedAction,
+    entityType,
+  });
+  if (
+    prevQueryKey.activeOrgId !== activeOrgId ||
+    prevQueryKey.canView !== canView ||
+    prevQueryKey.offset !== offset ||
+    prevQueryKey.appliedAction !== appliedAction ||
+    prevQueryKey.entityType !== entityType
+  ) {
+    setPrevQueryKey({ activeOrgId, canView, offset, appliedAction, entityType });
+    if (activeOrgId && canView) {
+      setLoading(true);
+      setError(null);
+    }
+  }
 
   useEffect(() => {
-    void loadLogs();
-  }, [loadLogs]);
+    if (!activeOrgId || !canView) return;
+    let cancelled = false;
+    orgApi
+      .listAuditLogs(activeOrgId, {
+        limit: PAGE_LIMIT,
+        offset,
+        action: appliedAction.trim() || undefined,
+        entity_type: entityType !== "all" ? entityType : undefined,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        setLogs(Array.isArray(res.logs) ? res.logs : []);
+        setTotal(typeof res.total === "number" ? res.total : 0);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof ApiError
+            ? `${err.code}: ${err.message}`
+            : err instanceof Error
+              ? err.message
+              : "Failed to load audit logs."
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOrgId, canView, offset, appliedAction, entityType]);
 
   if (!activeOrg) {
     return (
-      <div className="min-h-screen w-full bg-[#020403] text-white pt-32 px-4">
+      <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 px-4">
         <div className="max-w-lg mx-auto rounded-2xl border border-white/10 bg-[#0a0d14]/80 p-8 text-center">
           <ScrollText className="w-8 h-8 text-[#B19EEF] mx-auto mb-3" />
-          <h1 className="text-xl font-bold mb-2">No Active Organization</h1>
+          <h1 className="font-display text-xl font-bold mb-2">No Active Organization</h1>
           <p className="text-sm text-gray-400 mb-6">
             Select an organization from your dashboard to view its audit log.
           </p>
@@ -178,10 +230,10 @@ function AuditLogContent() {
 
   if (!canView) {
     return (
-      <div className="min-h-screen w-full bg-[#020403] text-white pt-32 px-4">
+      <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 px-4">
         <div className="max-w-lg mx-auto rounded-2xl border border-amber-500/30 bg-[#0a0d14]/80 p-8 text-center space-y-3">
           <Lock className="w-8 h-8 text-amber-400 mx-auto" />
-          <h1 className="text-xl font-bold">Access restricted</h1>
+          <h1 className="font-display text-xl font-bold">Access restricted</h1>
           <p className="text-sm text-gray-400">
             The organization audit log is restricted to Org Admins, Security
             Leads, and Auditors.
@@ -213,7 +265,7 @@ function AuditLogContent() {
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#020403] text-white pt-28 pb-20 px-4 sm:px-8 relative overflow-hidden">
+    <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 pb-20 px-4 sm:px-8 relative overflow-hidden">
       <div className="max-w-6xl mx-auto space-y-6 relative z-10">
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
@@ -233,7 +285,7 @@ function AuditLogContent() {
                 Dashboard
               </Link>
             </div>
-            <h1 className="text-3xl font-bold text-white flex items-center gap-2.5">
+            <h1 className="font-display text-3xl font-bold text-white flex items-center gap-2.5">
               <ScrollText className="w-7 h-7 text-[#B19EEF]" />
               Audit Log
             </h1>
@@ -534,7 +586,6 @@ function AuditLogContent() {
         </section>
       </div>
 
-      <div className="hidden md:block pointer-events-none absolute inset-x-0 bottom-0 h-80 bg-gradient-to-t from-[#B19EEF]/15 to-transparent" />
     </div>
   );
 }

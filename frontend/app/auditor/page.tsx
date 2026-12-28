@@ -44,11 +44,33 @@ function AuditorQueueContent() {
   }, []);
 
   useEffect(() => {
-    void loadQueue();
-  }, [loadQueue]);
+    let cancelled = false;
+    auditorApi
+      .queue()
+      .then((res) => {
+        if (cancelled) return;
+        setQueue(Array.isArray(res.queue) ? res.queue : []);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof ApiError
+            ? `${err.code}: ${err.message}`
+            : err instanceof Error
+              ? err.message
+              : "Failed to load auditor queue."
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
-    <div className="min-h-screen w-full bg-[#020403] text-white pt-28 pb-20 px-4 sm:px-8">
+    <div className="min-h-screen w-full bg-[#020403] text-white pt-6 lg:pt-8 pb-20 px-4 sm:px-8">
       <div className="max-w-6xl mx-auto space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="space-y-1.5">
@@ -59,7 +81,7 @@ function AuditorQueueContent() {
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Dashboard
             </Link>
-            <h1 className="text-3xl font-bold text-white flex items-center gap-2.5">
+            <h1 className="font-display text-3xl font-bold text-white flex items-center gap-2.5">
               <ShieldCheck className="w-7 h-7 text-amber-400" />
               Auditor Review Queue
             </h1>

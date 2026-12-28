@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Shield } from "lucide-react";
+import { AssetraLogo } from "../../components/AssetraLogo";
 import { PasswordInput } from "../../components/formComponents";
 import { ApiError, authApi } from "../../lib/apiClient";
 
@@ -20,32 +20,35 @@ function ResetPasswordInner() {
   const hasReadRef = useRef(false);
 
   useEffect(() => {
-    if (hasReadRef.current) return;
-    hasReadRef.current = true;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || hasReadRef.current) return;
+      hasReadRef.current = true;
 
-    const hashStr = window.location.hash.startsWith("#")
-      ? window.location.hash.slice(1)
-      : window.location.hash;
-    const hashParams = new URLSearchParams(hashStr);
-    const searchParams = new URLSearchParams(window.location.search);
+      const hashStr = window.location.hash.startsWith("#")
+        ? window.location.hash.slice(1)
+        : window.location.hash;
+      const hashParams = new URLSearchParams(hashStr);
+      const searchParams = new URLSearchParams(window.location.search);
 
-    const hashAccessToken = hashParams.get("access_token");
-    const queryTokenHash = searchParams.get("token_hash");
+      const foundAccessToken = hashParams.get("access_token") || null;
+      const foundTokenHash = searchParams.get("token_hash") || null;
 
-    const foundAccessToken = hashAccessToken || null;
-    const foundTokenHash = queryTokenHash || null;
+      if (foundAccessToken) {
+        setAccessToken(foundAccessToken);
+      } else if (foundTokenHash) {
+        setTokenHash(foundTokenHash);
+      }
 
-    if (foundAccessToken) {
-      setAccessToken(foundAccessToken);
-    } else if (foundTokenHash) {
-      setTokenHash(foundTokenHash);
-    }
+      if (window.location.hash || window.location.search) {
+        window.history.replaceState(null, "", window.location.pathname);
+      }
 
-    if (window.location.hash || window.location.search) {
-      window.history.replaceState(null, "", window.location.pathname);
-    }
-
-    setCheckedUrl(true);
+      setCheckedUrl(true);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   async function handleSubmit(event: React.FormEvent) {
@@ -88,16 +91,11 @@ function ResetPasswordInner() {
   const hasToken = Boolean(accessToken || tokenHash);
 
   return (
-    <div className="relative min-h-screen w-full flex items-start justify-center pt-28 pb-16 overflow-hidden">
+    <div className="relative min-h-screen w-full flex items-start justify-center pt-12 pb-16 overflow-hidden">
       <div className="flex flex-col items-center justify-center w-full max-w-sm p-7 border border-white/10 bg-[#07090e]/80 backdrop-blur-xl rounded-2xl mx-4 z-10 shadow-[0_24px_80px_rgba(0,0,0,0.6)]">
-        <div className="flex items-center gap-2 mb-5 text-[#B19EEF]">
-          <Shield className="w-5 h-5" />
-          <span className="text-sm font-semibold tracking-widest uppercase text-white">
-            Assetra
-          </span>
-        </div>
+        <AssetraLogo size="md" className="mb-5" />
 
-        <h1 className="text-2xl font-bold mb-2 text-white fade-up">
+        <h1 className="font-display text-2xl font-bold mb-2 text-white fade-up">
           Reset Password
         </h1>
 

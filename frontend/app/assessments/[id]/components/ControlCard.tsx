@@ -137,27 +137,38 @@ export default function ControlCard({
   const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
 
   // Adopt server values only when nothing local is pending; the API trims text, so keep our own spacing
-  useEffect(() => {
-    if (hasLocalEdits) return;
-    setIsApplicable(ca.is_applicable);
-    setClaimedMaturity(ca.claimed_maturity);
-    setNaJustification((cur) =>
-      (cur.trim() || null) === (ca.na_justification || null)
-        ? cur
-        : (ca.na_justification ?? "")
-    );
-    setContributorNote((cur) =>
-      (cur.trim() || null) === (ca.contributor_note || null)
-        ? cur
-        : (ca.contributor_note ?? "")
-    );
-  }, [
+  const [prevSynced, setPrevSynced] = useState({
     hasLocalEdits,
-    ca.is_applicable,
-    ca.claimed_maturity,
-    ca.na_justification,
-    ca.contributor_note,
-  ]);
+    isApplicable: ca.is_applicable,
+    claimedMaturity: ca.claimed_maturity,
+    naJustification: ca.na_justification,
+    contributorNote: ca.contributor_note,
+  });
+  if (
+    prevSynced.hasLocalEdits !== hasLocalEdits ||
+    prevSynced.isApplicable !== ca.is_applicable ||
+    prevSynced.claimedMaturity !== ca.claimed_maturity ||
+    prevSynced.naJustification !== ca.na_justification ||
+    prevSynced.contributorNote !== ca.contributor_note
+  ) {
+    setPrevSynced({
+      hasLocalEdits,
+      isApplicable: ca.is_applicable,
+      claimedMaturity: ca.claimed_maturity,
+      naJustification: ca.na_justification,
+      contributorNote: ca.contributor_note,
+    });
+    if (!hasLocalEdits) {
+      setIsApplicable(ca.is_applicable);
+      setClaimedMaturity(ca.claimed_maturity);
+      if ((naJustification.trim() || null) !== (ca.na_justification || null)) {
+        setNaJustification(ca.na_justification ?? "");
+      }
+      if ((contributorNote.trim() || null) !== (ca.contributor_note || null)) {
+        setContributorNote(ca.contributor_note ?? "");
+      }
+    }
+  }
 
   // Unmounting hands any debounced edit to the page queue right away
   useEffect(() => {
